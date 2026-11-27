@@ -1,7 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  allowedDevOrigins: ["10.226.171.162", "localhost", "127.0.0.1"],
   images: {
+    unoptimized: process.env.NODE_ENV === "development",
+    dangerouslyAllowLocalIP: true,
     remotePatterns: [
       {
         protocol: "https",

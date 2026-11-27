@@ -1,43 +1,76 @@
 import { MetadataRoute } from "next";
 import { APP_URL } from "@/lib/constants";
 
+const PRIVATE_PATHS = [
+  "/admin/",
+  "/api/",
+  "/booking/payment-status",
+  "/booking/confirmation",
+  "/booking/voucher-status",
+  "/profile",
+];
+
 export default function robots(): MetadataRoute.Robots {
+  const baseUrl = APP_URL.replace(/\/$/, "");
   return {
     rules: [
       {
         userAgent: "*",
         allow: "/",
-        disallow: ["/admin/"],
+        disallow: PRIVATE_PATHS,
+      },
+      {
+        userAgent: "Googlebot",
+        allow: "/",
+        disallow: PRIVATE_PATHS,
+      },
+      {
+        userAgent: "Bingbot",
+        allow: "/",
+        disallow: PRIVATE_PATHS,
       },
       {
         userAgent: "GPTBot",
-        allow: "/",
-        disallow: ["/admin/"],
+        allow: ["/", "/llms.txt", "/llms-full.txt"],
+        disallow: PRIVATE_PATHS,
+      },
+      {
+        userAgent: "OAI-SearchBot",
+        allow: ["/", "/llms.txt", "/llms-full.txt"],
+        disallow: PRIVATE_PATHS,
       },
       {
         userAgent: "ChatGPT-User",
-        allow: "/",
-        disallow: ["/admin/"],
+        allow: ["/", "/llms.txt", "/llms-full.txt"],
+        disallow: PRIVATE_PATHS,
       },
       {
         userAgent: "Google-Extended",
         allow: "/",
+        disallow: PRIVATE_PATHS,
       },
       {
         userAgent: "PerplexityBot",
-        allow: "/",
-        disallow: ["/admin/"],
+        allow: ["/", "/llms.txt", "/llms-full.txt"],
+        disallow: PRIVATE_PATHS,
       },
       {
         userAgent: "ClaudeBot",
-        allow: "/",
-        disallow: ["/admin/"],
+        allow: ["/", "/llms.txt", "/llms-full.txt"],
+        disallow: PRIVATE_PATHS,
+      },
+      {
+        userAgent: "anthropic-ai",
+        allow: ["/", "/llms.txt", "/llms-full.txt"],
+        disallow: PRIVATE_PATHS,
       },
       {
         userAgent: "Applebot-Extended",
         allow: "/",
+        disallow: PRIVATE_PATHS,
       },
     ],
-    sitemap: `${APP_URL}/sitemap.xml`,
+    sitemap: `${baseUrl}/sitemap.xml`,
+    host: baseUrl,
   };
 }

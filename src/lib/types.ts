@@ -16,6 +16,19 @@ export interface Movie {
   is_featured: boolean;
   is_active: boolean;
   created_at: string;
+  // Extended Impact & SEO metadata (optional for backward compatibility)
+  impact_movie_id?: number | null;
+  starcast?: string | null;
+  director?: string | null;
+  movie_format?: string | null;
+}
+
+export interface ImpactShowRate {
+  rateId: number;
+  classId: number;
+  className: string;
+  price: number;
+  tier: "premium" | "gold" | "recliner";
 }
 
 export interface Showtime {
@@ -35,6 +48,14 @@ export interface Showtime {
   booked_seats: string[];
   created_at: string;
   movie?: Movie;
+  // Extended Impact Ticketing API fields
+  impact_showkey?: number | null;
+  impact_screen_id?: number | null;
+  impact_theater_id?: string | null;
+  impact_show_type?: string | null;
+  impact_rates?: ImpactShowRate[] | null;
+  impact_layout?: unknown | null;
+  impact_web_quota?: Record<number, string[]> | null;
 }
 
 export interface Booking {
@@ -55,6 +76,13 @@ export interface Booking {
   paytm_order_id: string | null;
   created_at: string;
   showtime?: Showtime & { movie?: Movie };
+  // Extended Impact Ticketing API fields
+  impact_blocked_id?: number | null;
+  impact_reference_id?: string | null;
+  impact_class_id?: number | null;
+  impact_showkey?: number | null;
+  impact_theater_id?: string | null;
+  impact_sync_status?: string | null;
 }
 
 export interface PromoCode {
@@ -109,6 +137,14 @@ export interface Admin {
   role: string;
 }
 
+export interface SelectedSeatMeta {
+  seatId: string;
+  classId?: number;
+  className?: string;
+  rateId?: number;
+  price: number;
+}
+
 export interface BookingState {
   movieId: string | null;
   movieTitle: string | null;
@@ -122,6 +158,11 @@ export interface BookingState {
   price_gold: number;
   price_recliner: number;
   selectedSeats: string[];
+  selectedSeatMeta: Record<string, SelectedSeatMeta>;
+  selectedClassId: number | null;
+  selectedClassName: string | null;
+  selectedRateId: number | null;
+  selectedSeatPrice: number | null;
   customerName: string;
   phone: string;
   email: string;
@@ -134,7 +175,8 @@ export interface BookingState {
 export interface BookingActions {
   setMovie: (movie: Pick<Movie, "id" | "title" | "poster_url">) => void;
   setShowtime: (showtime: Showtime) => void;
-  toggleSeat: (seatId: string) => void;
+  toggleSeat: (seatId: string, meta?: SelectedSeatMeta) => void;
+  clearSeats: () => void;
   setCustomerInfo: (info: { name: string; phone: string; email: string }) => void;
   setPromo: (code: string, discount: number, type: "percentage" | "fixed") => void;
   clearPromo: () => void;

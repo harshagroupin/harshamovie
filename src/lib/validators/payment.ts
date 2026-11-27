@@ -1,5 +1,5 @@
 /**
- * Zod validation schemas for Paytm payment APIs.
+ * Zod validation schemas for Paytm payment APIs (with Impact Ticketing support).
  */
 
 import { z } from "zod";
@@ -7,7 +7,7 @@ import { z } from "zod";
 export const createOrderSchema = z.object({
   showtimeId: z.string().uuid("Invalid showtime ID"),
   selectedSeats: z
-    .array(z.string().regex(/^[A-Z]-\d{1,2}$/, "Invalid seat format"))
+    .array(z.string().regex(/^[A-Za-z]{1,3}-\d{1,3}$/, "Invalid seat format"))
     .min(1, "Select at least one seat")
     .max(10, "Maximum 10 seats per booking"),
   customerName: z
@@ -21,6 +21,9 @@ export const createOrderSchema = z.object({
   discount: z.number().min(0, "Invalid discount"),
   finalAmount: z.number().positive("Invalid amount"),
   promoCode: z.string().optional(),
+  // Optional Impact Ticketing class/rate metadata
+  classId: z.number().int().positive().optional(),
+  rateId: z.number().int().positive().optional(),
 });
 
 export const verifyOrderSchema = z.object({

@@ -5,25 +5,32 @@ import Link from "next/link";
 import Image from "next/image";
 import { useSearchParams, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { ChevronLeft, ChevronRight, Film, Calendar, SlidersHorizontal, ChevronDown, X, Check, Ticket, Gift, Sparkles, CreditCard, FileText, Loader2, Tag, UtensilsCrossed } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Film,
+  SlidersHorizontal,
+  ChevronDown,
+  X,
+  Check,
+  Tag,
+  UtensilsCrossed,
+} from "lucide-react";
 import type { Movie, PromoCode, Voucher } from "@/lib/types";
-import { LANGUAGES } from "@/lib/constants";
+import { GENRES, FORMATS } from "@/lib/constants";
 import { formatCurrency } from "@/lib/utils";
-import { createClient } from "@/lib/supabase/client";
-import { toast } from "sonner";
-
-const ALL_GENRES = [
-  "Action", "Adventure", "Animation", "Comedy", "Crime", "Devotional", "Documentary",
-  "Drama", "Family", "Fantasy", "Historical", "Horror", "Music", "Musical",
-  "Mystery", "Political", "Romance", "Sci-Fi", "Sport", "Supernatural", "Thriller"
-];
 
 const ALL_LANGUAGES = [
-  "English", "Hindi", "Punjabi", "Malayalam", "Bengali", "Haryanvi", "Bhojpuri", "Tamil", "Odia"
-];
-
-const ALL_FORMATS = [
-  "2D", "4DX-2D", "ICE 2D", "3D", "IMAX 2D", "SCREEN X"
+  "Hindi",
+  "English",
+  "Punjabi",
+  "Haryanvi",
+  "Tamil",
+  "Telugu",
+  "Malayalam",
+  "Bengali",
+  "Marathi",
+  "Gujarati",
 ];
 
 interface HomeContentProps {
@@ -35,41 +42,46 @@ interface HomeContentProps {
 
 export function HomeContent(props: HomeContentProps) {
   return (
-    <Suspense fallback={
-      <div className="min-h-screen bg-white flex items-center justify-center">
-        <div className="w-8 h-8 rounded-full border-2 border-t-2 border-[#131316] animate-spin" />
-      </div>
-    }>
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-white flex items-center justify-center">
+          <div className="w-8 h-8 rounded-full border-2 border-t-2 border-[#131316] animate-spin" />
+        </div>
+      }
+    >
       <HomeContentInner {...props} />
     </Suspense>
   );
 }
 
-function HomeContentInner({ movies, featuredMovies, promoCodes = [], vouchers = [] }: HomeContentProps) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+function HomeContentInner({
+  movies,
+  featuredMovies,
+  vouchers = [],
+}: HomeContentProps) {
+  const today = useMemo(() => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }, []);
 
   const searchParams = useSearchParams();
   const router = useRouter();
 
-  // URL State parameters
   const urlSearch = searchParams.get("search") || "";
   const urlLanguage = searchParams.get("language") || "";
   const urlTab = searchParams.get("tab") || "";
 
-  // Filter States
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>([]);
   const [selectedFormats, setSelectedFormats] = useState<string[]>([]);
   const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
 
-  // Temporary/Local states for the filter modal
   const [tempGenres, setTempGenres] = useState<string[]>([]);
   const [tempLanguages, setTempLanguages] = useState<string[]>([]);
   const [tempFormats, setTempFormats] = useState<string[]>([]);
   const [activeFilterTab, setActiveFilterTab] = useState<"genre" | "language" | "format">("genre");
 
-  // Sync temp state when opening the modal
   useEffect(() => {
     if (isFilterModalOpen) {
       setTempGenres(selectedGenres);
@@ -78,62 +90,52 @@ function HomeContentInner({ movies, featuredMovies, promoCodes = [], vouchers = 
     }
   }, [isFilterModalOpen, selectedGenres, selectedLanguages, selectedFormats]);
 
-  // Generic filter function combining modal and URL filters
-  const filterMovie = useCallback((movie: Movie) => {
-    // 1. URL search query filter (case-insensitive in title/desc/genres)
-    if (urlSearch.trim()) {
-      const q = urlSearch.toLowerCase();
-      const titleMatch = movie.title?.toLowerCase().includes(q);
-      const descMatch = movie.description?.toLowerCase().includes(q);
-      const genreMatch = movie.genre?.some(g => g.toLowerCase().includes(q));
-      if (!titleMatch && !descMatch && !genreMatch) {
+  const filterMovie = useCallback(
+    (movie: Movie) => {
+      if (urlSearch.trim()) {
+        const q = urlSearch.toLowerCase();
+        const match =
+          movie.title?.toLowerCase().includes(q) ||
+          movie.description?.toLowerCase().includes(q) ||
+          movie.starcast?.toLowerCase().includes(q) ||
+          movie.director?.toLowerCase().includes(q) ||
+          movie.genre?.some((g) => g.toLowerCase().includes(q));
+        if (!match) return false;
+      }
+
+      if (urlLanguage && movie.language?.toLowerCase() !== urlLanguage.toLowerCase()) {
         return false;
       }
-    }
 
-    // 2. URL language tab filter
-    if (urlLanguage) {
-      if (movie.language?.toLowerCase() !== urlLanguage.toLowerCase()) {
-        return false;
+      if (selectedGenres.length > 0) {
+        if (!movie.genre || !movie.genre.some((g) => selectedGenres.includes(g))) {
+          return false;
+        }
       }
-    }
 
-    // 3. URL active Tab filters
-    if (urlTab === "foryou") {
-      const isFeatured = movie.is_featured || false;
-      const isHighRating = movie.rating && (movie.rating.includes("13") || movie.rating.includes("16") || movie.rating.includes("18") || movie.rating.includes("A"));
-      if (!isFeatured && !isHighRating) {
-        return false;
+      if (selectedLanguages.length > 0) {
+        if (!selectedLanguages.includes(movie.language)) {
+          return false;
+        }
       }
-    }
 
-    // 4. Modal Genre filter
-    if (selectedGenres.length > 0) {
-      if (!movie.genre || !movie.genre.some(g => selectedGenres.includes(g))) {
-        return false;
+      if (selectedFormats.length > 0) {
+        const hasMatch = selectedFormats.some((f) => {
+          const lf = f.toLowerCase();
+          if (lf === "2d") return true;
+          return (
+            movie.movie_format?.toLowerCase().includes(lf) ||
+            movie.title?.toLowerCase().includes(lf) ||
+            movie.description?.toLowerCase().includes(lf)
+          );
+        });
+        if (!hasMatch) return false;
       }
-    }
 
-    // 5. Modal Language filter
-    if (selectedLanguages.length > 0) {
-      if (!selectedLanguages.includes(movie.language)) {
-        return false;
-      }
-    }
-
-    // 6. Modal Format filter (smart title/desc matching)
-    if (selectedFormats.length > 0) {
-      const hasMatch = selectedFormats.some(f => {
-        const lFormat = f.toLowerCase();
-        if (lFormat === "2d") return true; // default 2D fits all
-        return movie.title?.toLowerCase().includes(lFormat) || 
-               movie.description?.toLowerCase().includes(lFormat);
-      });
-      if (!hasMatch) return false;
-    }
-
-    return true;
-  }, [selectedGenres, selectedLanguages, selectedFormats, urlSearch, urlLanguage, urlTab]);
+      return true;
+    },
+    [selectedGenres, selectedLanguages, selectedFormats, urlSearch, urlLanguage]
+  );
 
   const nowShowing = useMemo(
     () =>
@@ -156,10 +158,8 @@ function HomeContentInner({ movies, featuredMovies, promoCodes = [], vouchers = 
   );
 
   const thisWeekReleases = useMemo(() => {
-    const oneWeekAgo = new Date();
+    const oneWeekAgo = new Date(today);
     oneWeekAgo.setDate(today.getDate() - 7);
-    oneWeekAgo.setHours(0, 0, 0, 0);
-
     return movies.filter((m) => {
       const rel = new Date(m.release_date);
       rel.setHours(0, 0, 0, 0);
@@ -167,14 +167,19 @@ function HomeContentInner({ movies, featuredMovies, promoCodes = [], vouchers = 
     });
   }, [movies, today]);
 
-  // Apply unified filter logic to compute reactive movie sections
   const filteredNowShowing = useMemo(() => nowShowing.filter(filterMovie), [nowShowing, filterMovie]);
-  const filteredThisWeekReleases = useMemo(() => thisWeekReleases.filter(filterMovie), [thisWeekReleases, filterMovie]);
+  const filteredThisWeekReleases = useMemo(
+    () => thisWeekReleases.filter(filterMovie),
+    [thisWeekReleases, filterMovie]
+  );
   const filteredUpcoming = useMemo(() => upcoming.filter(filterMovie), [upcoming, filterMovie]);
   const carouselMovies = useMemo(() => featuredMovies.filter(filterMovie), [featuredMovies, filterMovie]);
 
-  const hasActiveFilters = selectedGenres.length > 0 || selectedLanguages.length > 0 || selectedFormats.length > 0 || urlSearch || urlLanguage || urlTab;
-  const activeFiltersCount = selectedGenres.length + selectedLanguages.length + selectedFormats.length;
+  const activeFiltersCount =
+    selectedGenres.length + selectedLanguages.length + selectedFormats.length;
+  const hasActiveFilters = Boolean(
+    activeFiltersCount > 0 || urlSearch || urlLanguage || (urlTab && urlTab !== "offers")
+  );
 
   const clearAllFilters = () => {
     setSelectedGenres([]);
@@ -184,379 +189,283 @@ function HomeContentInner({ movies, featuredMovies, promoCodes = [], vouchers = 
   };
 
   const handleToggleLanguage = (lang: string) => {
-    setSelectedLanguages(prev => 
-      prev.includes(lang) ? prev.filter(l => l !== lang) : [...prev, lang]
+    setSelectedLanguages((prev) =>
+      prev.includes(lang) ? prev.filter((l) => l !== lang) : [...prev, lang]
     );
-  };
-
-  const handleApplyFilters = () => {
-    setSelectedGenres(tempGenres);
-    setSelectedLanguages(tempLanguages);
-    setSelectedFormats(tempFormats);
-    setIsFilterModalOpen(false);
-  };
-
-  const handleClearModalFilters = () => {
-    setTempGenres([]);
-    setTempLanguages([]);
-    setTempFormats([]);
   };
 
   return (
     <div className="min-h-screen bg-white">
-      {/* ===== HERO CAROUSEL ===== */}
+      {/* ===== ORIGINAL LIGHT BLURRED HERO CAROUSEL ===== */}
       {urlTab !== "offers" && carouselMovies.length > 0 && (
         <HeroCarousel movies={carouselMovies} />
       )}
 
       {/* ===== CONTENT ===== */}
-      <div className="flex flex-col items-center gap-10 md:gap-[68px] w-full pt-8 md:pt-12 pb-16 md:pb-24">
-        
-        {/* ===== OFFERS DASHBOARD ===== */}
-        {urlTab === "offers" && (
+      <div className="container-app flex flex-col gap-10 md:gap-14 pt-6 md:pt-10 pb-14 md:pb-20">
+        {urlTab === "offers" ? (
           <VoucherOffersDashboard vouchers={vouchers} />
-        )}
-
-        {/* ===== REGULAR MOVIE SECTIONS ===== */}
-        {urlTab !== "offers" && (
+        ) : (
           <>
             {/* ===== NEW RELEASES ===== */}
             {filteredThisWeekReleases.length > 0 && (
-          <section className="w-full max-w-[1264px] mx-auto px-3 sm:px-0">
-            <div className="mb-10 md:mb-12">
-              <h2 className="text-xl md:text-2xl font-semibold text-[#131316]">
-                New Releases
-              </h2>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4 px-3 sm:px-0">
-              {filteredThisWeekReleases.map((movie, i) => (
-                <MovieCard key={movie.id} movie={movie} index={i} />
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* ===== ONLY IN THEATRES (Now Showing) ===== */}
-        <section className="w-full max-w-[1264px] mx-auto px-3 sm:px-0">
-          <div className="mb-4">
-            <h2 className="text-xl md:text-2xl font-semibold text-[#131316]">
-              Only in Theatres
-            </h2>
-          </div>
-
-          {/* Filter bar */}
-          <FilterBar 
-            selectedGenres={selectedGenres}
-            selectedLanguages={selectedLanguages}
-            selectedFormats={selectedFormats}
-            activeFiltersCount={activeFiltersCount}
-            onToggleLanguage={handleToggleLanguage}
-            onOpenModal={() => setIsFilterModalOpen(true)}
-          />
-
-          {/* Active Filter Badges */}
-          {hasActiveFilters && (
-            <div className="flex flex-wrap items-center gap-2 mb-6 animate-fade-in px-3 sm:px-0">
-              {/* URL Search Query Badge */}
-              {urlSearch && (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#E2F1FE] border border-[#0B70D5]/20 text-[13px] font-bold text-[#0B70D5]">
-                  <span>Search: "{urlSearch}"</span>
-                  <button 
-                    onClick={() => {
-                      const params = new URLSearchParams(window.location.search);
-                      params.delete("search");
-                      router.push(`/?${params.toString()}`);
-                    }} 
-                    className="p-0.5 hover:bg-[#0B70D5]/10 rounded-full transition-colors ml-1 cursor-pointer border-none bg-transparent"
+              <section>
+                <div className="flex items-center justify-between mb-5 md:mb-6">
+                  <h2 className="text-xl md:text-2xl font-semibold text-[#131316]">
+                    New Releases
+                  </h2>
+                  <Link
+                    href="/showtimes"
+                    className="text-xs sm:text-sm font-semibold text-[#0B70D5] hover:underline no-underline"
                   >
-                    <X className="w-3 h-3 text-[#0B70D5]" />
+                    Today&apos;s Showtimes →
+                  </Link>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-4">
+                  {filteredThisWeekReleases.map((movie, i) => (
+                    <MovieCard key={movie.id} movie={movie} index={i} />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* ===== ONLY IN THEATRES (NOW SHOWING) ===== */}
+            <section id="now-showing" className="scroll-mt-24">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-xl md:text-2xl font-semibold text-[#131316]">
+                  Only in Theatres
+                </h2>
+                <Link
+                  href="/movies"
+                  className="text-xs sm:text-sm font-semibold text-[#0B70D5] hover:underline no-underline"
+                >
+                  View All →
+                </Link>
+              </div>
+
+              {/* Filter bar */}
+              <FilterBar
+                selectedLanguages={selectedLanguages}
+                selectedFormats={selectedFormats}
+                activeFiltersCount={activeFiltersCount}
+                onToggleLanguage={handleToggleLanguage}
+                onToggleFormat={(fmt) =>
+                  setSelectedFormats((prev) =>
+                    prev.includes(fmt) ? prev.filter((x) => x !== fmt) : [...prev, fmt]
+                  )
+                }
+                onOpenModal={() => setIsFilterModalOpen(true)}
+              />
+
+              {/* Active Filter Badges */}
+              {hasActiveFilters && (
+                <div className="flex flex-wrap items-center gap-2 mb-5">
+                  {urlSearch && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E2F1FE] text-[13px] font-bold text-[#0B70D5]">
+                      <span>Search: &ldquo;{urlSearch}&rdquo;</span>
+                      <button
+                        onClick={clearAllFilters}
+                        className="p-0.5 rounded-full cursor-pointer border-0 bg-transparent text-[#0B70D5]"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                  {urlLanguage && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E2F1FE] text-[13px] font-bold text-[#0B70D5]">
+                      <span>Language: {urlLanguage}</span>
+                      <button
+                        onClick={clearAllFilters}
+                        className="p-0.5 rounded-full cursor-pointer border-0 bg-transparent text-[#0B70D5]"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                  {[...selectedGenres, ...selectedLanguages, ...selectedFormats].map((tag) => (
+                    <span
+                      key={tag}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F5F5F6] border border-[#E8E8EA] text-[13px] font-medium text-[#131316]"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                  <button
+                    onClick={clearAllFilters}
+                    className="text-[13px] font-bold text-[#0B70D5] hover:underline ml-1 cursor-pointer border-0 bg-transparent"
+                  >
+                    Clear All
                   </button>
                 </div>
               )}
 
-              {/* URL Language Tab Badge */}
-              {urlLanguage && (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#E2F1FE] border border-[#0B70D5]/20 text-[13px] font-bold text-[#0B70D5]">
-                  <span>Language: {urlLanguage}</span>
-                  <button 
-                    onClick={() => {
-                      const params = new URLSearchParams(window.location.search);
-                      params.delete("language");
-                      router.push(`/?${params.toString()}`);
-                    }} 
-                    className="p-0.5 hover:bg-[#0B70D5]/10 rounded-full transition-colors ml-1 cursor-pointer border-none bg-transparent"
-                  >
-                    <X className="w-3 h-3 text-[#0B70D5]" />
-                  </button>
+              {filteredNowShowing.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-4">
+                  {filteredNowShowing.map((movie, i) => (
+                    <MovieCard key={movie.id} movie={movie} index={i} />
+                  ))}
                 </div>
+              ) : (
+                <EmptyState
+                  icon={<Film className="w-8 h-8 text-[#0B70D5]" />}
+                  title="No Movies Found"
+                  description="No movies match the selected filters. Try broadening your criteria."
+                />
               )}
+            </section>
 
-              {/* URL active Tab Badge */}
-              {urlTab && (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#E2F1FE] border border-[#0B70D5]/20 text-[13px] font-bold text-[#0B70D5]">
-                  <span>{urlTab === "foryou" ? "For You" : "Offers"}</span>
-                  <button 
-                    onClick={() => {
-                      const params = new URLSearchParams(window.location.search);
-                      params.delete("tab");
-                      router.push(`/?${params.toString()}`);
-                    }} 
-                    className="p-0.5 hover:bg-[#0B70D5]/10 rounded-full transition-colors ml-1 cursor-pointer border-none bg-transparent"
-                  >
-                    <X className="w-3 h-3 text-[#0B70D5]" />
-                  </button>
+            {/* ===== COMING SOON ===== */}
+            {filteredUpcoming.length > 0 && (
+              <section id="upcoming" className="scroll-mt-24">
+                <div className="mb-5 md:mb-6">
+                  <h2 className="text-xl md:text-2xl font-semibold text-[#131316]">
+                    Coming Soon
+                  </h2>
                 </div>
-              )}
-
-              {selectedGenres.map(g => (
-                <div key={g} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#F5F5F6] border border-[#E8E8EA] text-[13px] font-medium text-[#131316]">
-                  <span>{g}</span>
-                  <button 
-                    onClick={() => setSelectedGenres(selectedGenres.filter(x => x !== g))} 
-                    className="p-0.5 hover:bg-[#E8E8EA] rounded-full transition-colors ml-1 cursor-pointer border-none bg-transparent"
-                  >
-                    <X className="w-3 h-3 text-[#545459]" />
-                  </button>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-4">
+                  {filteredUpcoming.map((movie, i) => (
+                    <MovieCard key={movie.id} movie={movie} index={i} />
+                  ))}
                 </div>
-              ))}
-              {selectedLanguages.map(l => (
-                <div key={l} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#F5F5F6] border border-[#E8E8EA] text-[13px] font-medium text-[#131316]">
-                  <span>{l}</span>
-                  <button 
-                    onClick={() => setSelectedLanguages(selectedLanguages.filter(x => x !== l))} 
-                    className="p-0.5 hover:bg-[#E8E8EA] rounded-full transition-colors ml-1 cursor-pointer border-none bg-transparent"
-                  >
-                    <X className="w-3 h-3 text-[#545459]" />
-                  </button>
-                </div>
-              ))}
-              {selectedFormats.map(f => (
-                <div key={f} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#F5F5F6] border border-[#E8E8EA] text-[13px] font-medium text-[#131316]">
-                  <span>{f}</span>
-                  <button 
-                    onClick={() => setSelectedFormats(selectedFormats.filter(x => x !== f))} 
-                    className="p-0.5 hover:bg-[#E8E8EA] rounded-full transition-colors ml-1 cursor-pointer border-none bg-transparent"
-                  >
-                    <X className="w-3 h-3 text-[#545459]" />
-                  </button>
-                </div>
-              ))}
-              <button 
-                onClick={clearAllFilters}
-                className="text-[13px] font-bold text-[#E50914] hover:text-[#B20710] ml-2 transition-colors cursor-pointer border-none bg-transparent"
-              >
-                Clear All
-              </button>
-            </div>
-          )}
-
-          {filteredNowShowing.length > 0 ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4 px-3 sm:px-0">
-              {filteredNowShowing.map((movie, i) => (
-                <MovieCard key={movie.id} movie={movie} index={i} />
-              ))}
-            </div>
-          ) : (
-            <EmptyState
-              icon={<Film className="w-8 h-8 text-[#0B70D5]" />}
-              title="No Movies Found"
-              description="No movies match the selected filters. Try broadening your criteria."
-            />
-          )}
-        </section>
-
-        {/* ===== COMING SOON ===== */}
-        {filteredUpcoming.length > 0 && (
-          <section className="w-full max-w-[1264px] mx-auto px-3 sm:px-0 pb-16">
-            <div className="mb-10 md:mb-12">
-              <h2 className="text-xl md:text-2xl font-semibold text-[#131316]">
-                Coming Soon
-              </h2>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4 px-3 sm:px-0">
-              {filteredUpcoming.map((movie, i) => (
-                <MovieCard key={movie.id} movie={movie} index={i} variant="upcoming" />
-              ))}
-            </div>
-          </section>
-        )}
+              </section>
+            )}
           </>
         )}
-
-        {/* ===== LOCAL SEO TEXT SECTION ===== */}
-        <section className="w-full max-w-[1264px] mx-auto px-6 sm:px-0 border-t border-[#E8E8EA] pt-12 mt-4 pb-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-            <div>
-              <h4 className="text-base font-bold text-[#131316] mb-3">Premium Cinema Experience in Karnal</h4>
-              <p className="text-[13px] text-[#545459] leading-relaxed">
-                Welcome to <strong>Harsh A Movie</strong>, Karnal's ultimate cinema destination. Located on GT Road, Sector 12, our theater offers a premium entertainment experience with state-of-the-art projection technology, crystal-clear screens, and immersive 3D capabilities.
-              </p>
-            </div>
-            <div>
-              <h4 className="text-base font-bold text-[#131316] mb-3">Immersive Dolby Atmos Sound & Comfort</h4>
-              <p className="text-[13px] text-[#545459] leading-relaxed">
-                Experience sound like never before with our multi-channel Dolby Atmos sound system that brings every movie to life. Relax in our premium seating arrangements, including ultra-luxurious Recliners, spacious Gold seats, and comfortable Premium seating rows.
-              </p>
-            </div>
-            <div>
-              <h4 className="text-base font-bold text-[#131316] mb-3">Easy Online Ticket Booking & Deals</h4>
-              <p className="text-[13px] text-[#545459] leading-relaxed">
-                Check dynamic showtimes, browse coming soon movies, and secure your tickets online. Enjoy flat discounts and promotional offers by copying active discount codes during the reservation flow. Pay securely online via Paytm.
-              </p>
-            </div>
-          </div>
-        </section>
       </div>
 
-      {/* ===== FILTER MODAL POPUP ===== */}
+      {/* ===== MOBILE BOTTOM SHEET / DESKTOP MODAL FILTER ===== */}
       <AnimatePresence>
         {isFilterModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            {/* Backdrop */}
-            <motion.div 
+          <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center sm:p-4">
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsFilterModalOpen(false)}
-              className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+              className="absolute inset-0 bg-black/55 backdrop-blur-sm"
             />
 
-            {/* Modal Box */}
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95, y: 15 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              transition={{ type: "spring", duration: 0.35 }}
-              className="relative w-full max-w-[640px] h-[520px] bg-white rounded-[24px] shadow-2xl flex flex-col overflow-hidden z-10"
+            <motion.div
+              initial={{ opacity: 0, y: 36 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 36 }}
+              transition={{ type: "spring", damping: 28, stiffness: 320 }}
+              className="relative w-full sm:max-w-[600px] max-h-[82dvh] sm:h-[500px] bg-white rounded-t-3xl sm:rounded-[24px] shadow-2xl flex flex-col overflow-hidden z-10"
             >
-              {/* Header */}
-              <div className="px-6 py-5 border-b border-[#ECECEE] flex items-center justify-between">
-                <h3 className="text-lg font-bold text-[#131316] tracking-tight">Filter by</h3>
-                <button 
+              <div className="sm:hidden flex justify-center pt-2.5 pb-1">
+                <div className="w-10 h-1 rounded-full bg-[#D0D0D4]" />
+              </div>
+
+              <div className="px-6 py-4 border-b border-[#ECECEE] flex items-center justify-between">
+                <h3 className="text-lg font-bold text-[#131316]">Filter by</h3>
+                <button
                   onClick={() => setIsFilterModalOpen(false)}
-                  className="w-8 h-8 rounded-full bg-[#F5F5F6] flex items-center justify-center text-[#545459] hover:bg-[#E8E8EA] hover:text-[#131316] transition-colors cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-[#F5F5F6] flex items-center justify-center text-[#545459] hover:bg-[#E8E8EA] cursor-pointer border-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Main Content Area */}
-              <div className="flex flex-1 overflow-hidden">
-                {/* Left Tabs */}
-                <div className="w-[160px] border-r border-[#ECECEE] bg-[#FAFAFA] flex flex-col py-2 shrink-0">
-                  <button
-                    onClick={() => setActiveFilterTab("genre")}
-                    className={`px-6 py-4 text-left text-[14px] font-semibold transition-all relative ${
-                      activeFilterTab === "genre" 
-                        ? "text-[#6444E4] bg-white border-l-[3px] border-[#6444E4]" 
-                        : "text-[#636366] hover:bg-[#F0F0F2]"
-                    }`}
-                  >
-                    Genre
-                  </button>
-                  <button
-                    onClick={() => setActiveFilterTab("language")}
-                    className={`px-6 py-4 text-left text-[14px] font-semibold transition-all relative ${
-                      activeFilterTab === "language" 
-                        ? "text-[#6444E4] bg-white border-l-[3px] border-[#6444E4]" 
-                        : "text-[#636366] hover:bg-[#F0F0F2]"
-                    }`}
-                  >
-                    Language
-                  </button>
-                  <button
-                    onClick={() => setActiveFilterTab("format")}
-                    className={`px-6 py-4 text-left text-[14px] font-semibold transition-all relative ${
-                      activeFilterTab === "format" 
-                        ? "text-[#6444E4] bg-white border-l-[3px] border-[#6444E4]" 
-                        : "text-[#636366] hover:bg-[#F0F0F2]"
-                    }`}
-                  >
-                    Format
-                  </button>
+              <div className="flex flex-1 min-h-0 overflow-hidden">
+                <div className="w-[120px] sm:w-[156px] border-r border-[#ECECEE] bg-[#FAFAFA] flex flex-col py-2 shrink-0">
+                  {(["genre", "language", "format"] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      onClick={() => setActiveFilterTab(tab)}
+                      className={`px-5 py-3.5 text-left text-[14px] font-semibold capitalize transition-all border-0 cursor-pointer ${
+                        activeFilterTab === tab
+                          ? "text-[#0B70D5] bg-white border-l-[3px] border-l-[#0B70D5]"
+                          : "text-[#636366] bg-transparent hover:bg-[#F0F0F2]"
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ))}
                 </div>
 
-                {/* Right Options List */}
-                <div className="flex-1 p-6 overflow-y-auto bg-white">
+                <div className="flex-1 p-5 overflow-y-auto bg-white">
                   {activeFilterTab === "genre" && (
-                    <div className="flex flex-col gap-1.5">
-                      {ALL_GENRES.map((genre) => {
-                        const isChecked = tempGenres.includes(genre);
+                    <div className="flex flex-wrap gap-2">
+                      {GENRES.map((genre) => {
+                        const checked = tempGenres.includes(genre);
                         return (
-                          <div
+                          <button
                             key={genre}
-                            onClick={() => {
-                              setTempGenres(prev => 
-                                prev.includes(genre) ? prev.filter(g => g !== genre) : [...prev, genre]
-                              );
-                            }}
-                            className="flex items-center gap-3.5 py-3 px-3.5 rounded-xl hover:bg-[#FAFAFA] cursor-pointer transition-colors"
+                            type="button"
+                            onClick={() =>
+                              setTempGenres((prev) =>
+                                prev.includes(genre)
+                                  ? prev.filter((g) => g !== genre)
+                                  : [...prev, genre]
+                              )
+                            }
+                            className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border cursor-pointer flex items-center gap-1.5 ${
+                              checked
+                                ? "bg-[#0B70D5] border-[#0B70D5] text-white"
+                                : "bg-white border-[#E8E8EA] text-[#131316] hover:bg-[#FAFAFA]"
+                            }`}
                           >
-                            <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-all ${
-                              isChecked 
-                                ? "bg-[#131316] border-[#131316]" 
-                                : "border-[#C7C7CC] bg-white"
-                            }`}>
-                              {isChecked && <Check className="w-3.5 h-3.5 text-white stroke-[3px]" />}
-                            </div>
-                            <span className="text-[14px] font-semibold text-[#131316] capitalize">{genre}</span>
-                          </div>
+                            {checked && <Check className="w-3.5 h-3.5" />}
+                            {genre}
+                          </button>
                         );
                       })}
                     </div>
                   )}
 
                   {activeFilterTab === "language" && (
-                    <div className="flex flex-col gap-1.5">
+                    <div className="flex flex-wrap gap-2">
                       {ALL_LANGUAGES.map((lang) => {
-                        const isChecked = tempLanguages.includes(lang);
+                        const checked = tempLanguages.includes(lang);
                         return (
-                          <div
+                          <button
                             key={lang}
-                            onClick={() => {
-                              setTempLanguages(prev => 
-                                prev.includes(lang) ? prev.filter(l => l !== lang) : [...prev, lang]
-                              );
-                            }}
-                            className="flex items-center gap-3.5 py-3 px-3.5 rounded-xl hover:bg-[#FAFAFA] cursor-pointer transition-colors"
+                            type="button"
+                            onClick={() =>
+                              setTempLanguages((prev) =>
+                                prev.includes(lang)
+                                  ? prev.filter((l) => l !== lang)
+                                  : [...prev, lang]
+                              )
+                            }
+                            className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border cursor-pointer flex items-center gap-1.5 ${
+                              checked
+                                ? "bg-[#0B70D5] border-[#0B70D5] text-white"
+                                : "bg-white border-[#E8E8EA] text-[#131316] hover:bg-[#FAFAFA]"
+                            }`}
                           >
-                            <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-all ${
-                              isChecked 
-                                ? "bg-[#131316] border-[#131316]" 
-                                : "border-[#C7C7CC] bg-white"
-                            }`}>
-                              {isChecked && <Check className="w-3.5 h-3.5 text-white stroke-[3px]" />}
-                            </div>
-                            <span className="text-[14px] font-semibold text-[#131316] capitalize">{lang}</span>
-                          </div>
+                            {checked && <Check className="w-3.5 h-3.5" />}
+                            {lang}
+                          </button>
                         );
                       })}
                     </div>
                   )}
 
                   {activeFilterTab === "format" && (
-                    <div className="flex flex-col gap-1.5">
-                      {ALL_FORMATS.map((fmt) => {
-                        const isChecked = tempFormats.includes(fmt);
+                    <div className="flex flex-wrap gap-2">
+                      {FORMATS.map((fmt) => {
+                        const checked = tempFormats.includes(fmt);
                         return (
-                          <div
+                          <button
                             key={fmt}
-                            onClick={() => {
-                              setTempFormats(prev => 
-                                prev.includes(fmt) ? prev.filter(f => f !== fmt) : [...prev, fmt]
-                              );
-                            }}
-                            className="flex items-center gap-3.5 py-3 px-3.5 rounded-xl hover:bg-[#FAFAFA] cursor-pointer transition-colors"
+                            type="button"
+                            onClick={() =>
+                              setTempFormats((prev) =>
+                                prev.includes(fmt)
+                                  ? prev.filter((f) => f !== fmt)
+                                  : [...prev, fmt]
+                              )
+                            }
+                            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border cursor-pointer flex items-center gap-1.5 ${
+                              checked
+                                ? "bg-[#0B70D5] border-[#0B70D5] text-white"
+                                : "bg-white border-[#E8E8EA] text-[#131316] hover:bg-[#FAFAFA]"
+                            }`}
                           >
-                            <div className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-all ${
-                              isChecked 
-                                ? "bg-[#131316] border-[#131316]" 
-                                : "border-[#C7C7CC] bg-white"
-                            }`}>
-                              {isChecked && <Check className="w-3.5 h-3.5 text-white stroke-[3px]" />}
-                            </div>
-                            <span className="text-[14px] font-semibold text-[#131316] uppercase">{fmt}</span>
-                          </div>
+                            {checked && <Check className="w-3.5 h-3.5" />}
+                            {fmt}
+                          </button>
                         );
                       })}
                     </div>
@@ -564,17 +473,25 @@ function HomeContentInner({ movies, featuredMovies, promoCodes = [], vouchers = 
                 </div>
               </div>
 
-              {/* Bottom Footer */}
-              <div className="px-6 py-4 border-t border-[#ECECEE] flex items-center justify-between bg-white shrink-0">
+              <div className="px-6 py-4 border-t border-[#ECECEE] flex items-center justify-between bg-white pb-safe shrink-0">
                 <button
-                  onClick={handleClearModalFilters}
-                  className="text-[14px] font-semibold text-[#8E8E93] hover:text-[#E50914] hover:underline transition-colors cursor-pointer bg-transparent border-0"
+                  onClick={() => {
+                    setTempGenres([]);
+                    setTempLanguages([]);
+                    setTempFormats([]);
+                  }}
+                  className="text-[14px] font-semibold text-[#8E8E93] hover:text-[#131316] cursor-pointer bg-transparent border-0"
                 >
                   Clear filters
                 </button>
                 <button
-                  onClick={handleApplyFilters}
-                  className="bg-[#131316] text-white text-[14px] font-semibold py-3 px-10 rounded-xl hover:bg-black active:scale-[0.98] transition-all cursor-pointer border-0 shadow-sm"
+                  onClick={() => {
+                    setSelectedGenres(tempGenres);
+                    setSelectedLanguages(tempLanguages);
+                    setSelectedFormats(tempFormats);
+                    setIsFilterModalOpen(false);
+                  }}
+                  className="bg-[#131316] text-white text-[14px] font-semibold py-2.5 px-8 rounded-xl hover:bg-black cursor-pointer border-0"
                 >
                   Apply Filters
                 </button>
@@ -587,7 +504,7 @@ function HomeContentInner({ movies, featuredMovies, promoCodes = [], vouchers = 
   );
 }
 
-/* ===== HERO CAROUSEL ===== */
+/* ===== HERO CAROUSEL (ORIGINAL LIGHT BLURRED SPOTLIGHT + UPGRADED MOBILE) ===== */
 function HeroCarousel({ movies }: { movies: Movie[] }) {
   const [current, setCurrent] = useState(0);
   const [direction, setDirection] = useState(0);
@@ -596,7 +513,7 @@ function HeroCarousel({ movies }: { movies: Movie[] }) {
   const touchStartY = useRef<number | null>(null);
 
   const resetTimer = useCallback(() => {
-    if (!movies || movies.length === 0) return;
+    if (!movies || movies.length <= 1) return;
     if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = setInterval(() => {
       setDirection(1);
@@ -606,42 +523,34 @@ function HeroCarousel({ movies }: { movies: Movie[] }) {
 
   useEffect(() => {
     resetTimer();
-    return () => { if (timerRef.current) clearInterval(timerRef.current); };
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
   }, [resetTimer]);
 
-  const goTo = (idx: number) => {
-    setDirection(idx > current ? 1 : -1);
-    setCurrent(idx);
-    resetTimer();
-  };
+  if (!movies || movies.length === 0) return null;
+
+  const safeCurrent = current >= movies.length ? 0 : current;
+  const movie = movies[safeCurrent];
 
   const prev = () => {
-    if (!movies || movies.length === 0) return;
     setDirection(-1);
     setCurrent((c) => (c - 1 + movies.length) % movies.length);
     resetTimer();
   };
 
   const next = () => {
-    if (!movies || movies.length === 0) return;
     setDirection(1);
     setCurrent((c) => (c + 1) % movies.length);
     resetTimer();
   };
 
-  if (!movies || movies.length === 0) {
-    return null;
-  }
-
-  // Ensure current index is within bounds (if movies array length changes due to filtering)
-  const safeCurrent = current >= movies.length ? 0 : current;
-  const movie = movies[safeCurrent];  return (
+  return (
     <section className="relative w-full overflow-hidden bg-[#F8F9FA] md:bg-transparent">
-      {/* ===== DESKTOP LAYOUT ===== */}
-      <div className="hidden md:flex relative px-4 md:px-12 pt-[32px] pb-2 items-center justify-center w-full min-h-[500px] lg:min-h-[550px] overflow-hidden">
-        {/* Blurred Background */}
+      {/* Desktop Light Blurred Spotlight (Exact Original Signature Look) */}
+      <div className="hidden md:flex relative px-4 md:px-12 pt-[32px] pb-4 items-center justify-center w-full min-h-[480px] lg:min-h-[530px] overflow-hidden">
         <div
-          className="absolute inset-0 w-full h-full z-0 transition-opacity duration-700"
+          className="absolute inset-0 w-full h-full z-0 transition-all duration-700"
           style={{
             backgroundImage: `url(${movie.banner_url || movie.poster_url})`,
             backgroundSize: "cover",
@@ -651,42 +560,38 @@ function HeroCarousel({ movies }: { movies: Movie[] }) {
           }}
           aria-hidden="true"
         />
-        {/* White gradient overlay for seamless blending */}
         <div
           className="absolute inset-0 w-full h-full z-[1]"
           style={{
-            background: "linear-gradient(180deg, rgba(255,255,255,0.6) 0%, rgba(255,255,255,0.8) 50%, #FFFFFF 100%)",
+            background:
+              "linear-gradient(180deg, rgba(255,255,255,0.6) 0%, rgba(255,255,255,0.82) 55%, #FFFFFF 100%)",
           }}
           aria-hidden="true"
         />
 
-        {/* Content */}
         <div className="relative z-[3] flex flex-row items-center justify-between w-full max-w-[1200px] gap-10">
-          {/* Text Side */}
           <motion.div
             key={`desktop-text-${movie.id}`}
-            initial={{ opacity: 0, x: direction >= 0 ? 40 : -40 }}
+            initial={{ opacity: 0, x: direction >= 0 ? 30 : -30 }}
             animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: direction >= 0 ? -40 : 40 }}
-            transition={{ duration: 0.4 }}
-            className="flex flex-col gap-4 lg:gap-5 flex-1 pr-8"
+            transition={{ duration: 0.35 }}
+            className="flex flex-col gap-4 flex-1 pr-8"
           >
-            <h2 className="text-4xl lg:text-[42px] font-bold text-[#131316] tracking-tight leading-[1.2] my-0">
+            <h1 className="text-4xl lg:text-[42px] font-bold text-[#131316] tracking-tight leading-[1.2] my-0">
               {movie.title}
-            </h2>
+            </h1>
             <span className="text-lg lg:text-xl font-bold text-[#131316]">
-              {movie.rating} | {movie.genre?.slice(0, 3).join(", ")}
+              {movie.rating || "UA"} | {movie.language || "Hindi"}
+              {movie.genre?.length ? ` | ${movie.genre.slice(0, 3).join(", ")}` : ""}
             </span>
             {movie.description && (
-              <p className="text-[15px] lg:text-base text-[#131316] max-w-[700px] line-clamp-3 leading-relaxed">
+              <p className="text-[15px] lg:text-base text-[#131316]/85 max-w-[660px] line-clamp-3 leading-relaxed">
                 {movie.description}
               </p>
             )}
             <div className="mt-2">
-              <Link href={`/movie/${movie.slug}`}>
-                <button className="btn-book text-base font-bold px-8 py-3.5 h-auto rounded-xl">
-                  Book now
-                </button>
+              <Link href={`/movie/${movie.slug}#showtimes`} className="no-underline">
+                <button className="btn-book">Book now</button>
               </Link>
             </div>
           </motion.div>
@@ -695,194 +600,199 @@ function HeroCarousel({ movies }: { movies: Movie[] }) {
             key={`desktop-poster-${movie.id}`}
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.4 }}
-            className="flex flex-col items-center gap-6 shrink-0"
+            transition={{ duration: 0.35 }}
+            className="shrink-0"
           >
-            <div className="relative w-[288px] h-[432px] rounded-xl overflow-hidden shadow-xl shrink-0">
-              <div className="w-full h-full">
+            <Link href={`/movie/${movie.slug}`} className="block">
+              <div className="relative w-[270px] h-[405px] rounded-xl overflow-hidden shadow-xl">
                 <Image
                   src={movie.poster_url || "/images/placeholder-poster.svg"}
                   alt={movie.title}
                   fill
                   className="object-cover"
                   priority
-                  sizes="288px"
+                  sizes="270px"
                 />
               </div>
-            </div>
+            </Link>
           </motion.div>
         </div>
 
-        {/* Navigation Arrows */}
-        <button
-          onClick={prev}
-          className="absolute left-[5vw] top-[40%] z-[4] w-10 h-10 flex items-center justify-center cursor-pointer bg-transparent border-0"
-          aria-label="Previous movie"
-        >
-          <ChevronLeft className="w-6 h-6 text-[#131316]/60 hover:text-[#131316]" />
-        </button>
-        <button
-          onClick={next}
-          className="absolute right-[5vw] top-[40%] z-[4] w-10 h-10 flex items-center justify-center cursor-pointer bg-transparent border-0"
-          aria-label="Next movie"
-        >
-          <ChevronRight className="w-6 h-6 text-[#131316]/60 hover:text-[#131316]" />
-        </button>
+        {movies.length > 1 && (
+          <>
+            <button
+              onClick={prev}
+              className="absolute left-[4vw] top-[44%] z-[4] w-10 h-10 flex items-center justify-center cursor-pointer bg-transparent border-0"
+              aria-label="Previous movie"
+            >
+              <ChevronLeft className="w-6 h-6 text-[#131316]/60 hover:text-[#131316]" />
+            </button>
+            <button
+              onClick={next}
+              className="absolute right-[4vw] top-[44%] z-[4] w-10 h-10 flex items-center justify-center cursor-pointer bg-transparent border-0"
+              aria-label="Next movie"
+            >
+              <ChevronRight className="w-6 h-6 text-[#131316]/60 hover:text-[#131316]" />
+            </button>
+          </>
+        )}
       </div>
 
-      {/* ===== MOBILE LAYOUT ===== */}
+      {/* Mobile Clean Card + Swipe + Book Now Button */}
       <div
-        className="flex md:hidden flex-col w-full px-4 pt-6 pb-2"
+        className="flex md:hidden flex-col w-full px-4 pt-4 pb-2"
         onTouchStart={(e) => {
           touchStartX.current = e.touches[0].clientX;
           touchStartY.current = e.touches[0].clientY;
         }}
         onTouchEnd={(e) => {
           if (touchStartX.current === null || touchStartY.current === null) return;
-          const deltaX = e.changedTouches[0].clientX - touchStartX.current;
-          const deltaY = e.changedTouches[0].clientY - touchStartY.current;
-          // Only trigger if horizontal swipe is dominant (not scrolling)
-          if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 50) {
-            if (deltaX < 0) next();
+          const dx = e.changedTouches[0].clientX - touchStartX.current;
+          const dy = e.changedTouches[0].clientY - touchStartY.current;
+          if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 45) {
+            if (dx < 0) next();
             else prev();
           }
           touchStartX.current = null;
           touchStartY.current = null;
         }}
       >
-        <Link href={`/movie/${movie.slug}`} className="block no-underline">
-          <motion.div
-            key={`mobile-${movie.id}`}
-            initial={{ opacity: 0, x: direction >= 0 ? 20 : -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: direction >= 0 ? -20 : 20 }}
-            transition={{ duration: 0.3 }}
-            className="w-full bg-white rounded-2xl border border-[#E8E8EA] shadow-sm overflow-hidden"
-          >
-            {/* Banner Image */}
-            <div className="relative w-full aspect-[16/9]">
-              <Image
-                src={movie.banner_url || movie.poster_url || "/images/placeholder-banner.jpg"}
-                alt={movie.title}
-                fill
-                className="object-cover"
-                priority
-                sizes="100vw"
-              />
+        <div className="w-full bg-white rounded-2xl border border-[#E8E8EA] shadow-sm overflow-hidden">
+          <Link href={`/movie/${movie.slug}`} className="block relative w-full aspect-[16/9]">
+            <Image
+              src={movie.banner_url || movie.poster_url || "/images/placeholder-banner.svg"}
+              alt={movie.title}
+              fill
+              className="object-cover"
+              priority
+              sizes="100vw"
+            />
+          </Link>
+          <div className="p-3.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="text-base font-bold text-[#131316] leading-tight truncate">
+                {movie.title}
+              </h1>
+              <p className="text-xs text-[#8E8E93] font-medium mt-0.5 truncate">
+                {movie.rating || "UA"} • {movie.language || "Hindi"}
+              </p>
             </div>
-            {/* Text Content */}
-            <div className="p-4">
-              <h3 className="text-lg font-bold text-[#131316] mb-1 leading-tight">{movie.title}</h3>
-              <p className="text-sm text-[#8E8E93] font-medium">{movie.rating || "UA16+"}</p>
-            </div>
-          </motion.div>
-        </Link>
+            <Link
+              href={`/movie/${movie.slug}#showtimes`}
+              className="shrink-0 px-4 py-2 rounded-xl bg-[#131316] text-white text-xs font-bold no-underline"
+            >
+              Book Now
+            </Link>
+          </div>
+        </div>
       </div>
 
-      {/* Pagination Dots */}
-      <div className="flex items-center justify-center gap-2 pb-0 mt-4 md:mt-0 md:-mt-8 relative z-[5]">
-        {movies.map((_, idx) => (
-          <button
-            key={idx}
-            onClick={() => goTo(idx)}
-            className={`rounded-full transition-all duration-300 border-0 cursor-pointer ${idx === current
-              ? "w-6 h-1.5 md:h-2 bg-[#131316]"
-              : "w-1.5 md:w-2 h-1.5 md:h-2 bg-[#D0D0D4] hover:bg-[#A0A0A4]"
+      {/* Dots */}
+      {movies.length > 1 && (
+        <div className="flex items-center justify-center gap-2 py-3 md:-mt-6 relative z-[5]">
+          {movies.map((_, idx) => (
+            <button
+              key={idx}
+              onClick={() => {
+                setCurrent(idx);
+                resetTimer();
+              }}
+              className={`rounded-full transition-all duration-300 border-0 cursor-pointer h-1.5 md:h-2 ${
+                idx === safeCurrent
+                  ? "w-6 bg-[#131316]"
+                  : "w-1.5 md:w-2 bg-[#D0D0D4] hover:bg-[#A0A0A4]"
               }`}
-            aria-label={`Go to slide ${idx + 1}`}
-          />
-        ))}
-      </div>
+              aria-label={`Go to slide ${idx + 1}`}
+            />
+          ))}
+        </div>
+      )}
     </section>
   );
 }
 
 /* ===== FILTER BAR ===== */
-interface FilterBarProps {
-  selectedGenres: string[];
-  selectedLanguages: string[];
-  selectedFormats: string[];
-  activeFiltersCount: number;
-  onToggleLanguage: (lang: string) => void;
-  onOpenModal: () => void;
-}
-
 function FilterBar({
-  selectedGenres,
   selectedLanguages,
   selectedFormats,
   activeFiltersCount,
   onToggleLanguage,
+  onToggleFormat,
   onOpenModal,
-}: FilterBarProps) {
-  const quickLanguages = ["English", "Hindi", "Punjabi", "Haryanvi"];
+}: {
+  selectedLanguages: string[];
+  selectedFormats: string[];
+  activeFiltersCount: number;
+  onToggleLanguage: (lang: string) => void;
+  onToggleFormat: (fmt: string) => void;
+  onOpenModal: () => void;
+}) {
+  const quickLanguages = ["Hindi", "English", "Punjabi", "Haryanvi"];
 
   return (
-    <div className="w-full py-3 mb-6">
+    <div className="w-full py-2 mb-5">
       <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide">
-        {/* Filters button */}
-        <button 
+        <button
           onClick={onOpenModal}
-          className={`filter-pill gap-1.5 pl-2.5 ml-3 sm:ml-0 transition-all ${
-            activeFiltersCount > 0 
-              ? "bg-[#6444E4] border-[#6444E4] text-white font-bold" 
-              : ""
-          }`}
+          className={`filter-pill gap-1.5 ${activeFiltersCount > 0 ? "active" : ""}`}
         >
-          <SlidersHorizontal className="w-4 h-4" />
+          <SlidersHorizontal className="w-3.5 h-3.5" />
           <span>Filters</span>
           {activeFiltersCount > 0 && (
-            <span className="ml-1 w-5 h-5 rounded-full bg-white text-[#6444E4] flex items-center justify-center text-[10px] font-extrabold">
+            <span className="ml-0.5 w-4 h-4 rounded-full bg-[#0B70D5] text-white flex items-center justify-center text-[10px] font-bold">
               {activeFiltersCount}
             </span>
           )}
-          <ChevronDown className="w-4 h-4" />
+          <ChevronDown className="w-3.5 h-3.5" />
         </button>
 
-        {/* Quick Language filters */}
-        {quickLanguages.map((lang) => {
-          const isActive = selectedLanguages.includes(lang);
-          return (
-            <button
-              key={lang}
-              onClick={() => onToggleLanguage(lang)}
-              className={`filter-pill ${isActive ? "active font-bold" : ""}`}
-            >
-              {lang}
-            </button>
-          );
-        })}
+        {quickLanguages.map((lang) => (
+          <button
+            key={lang}
+            onClick={() => onToggleLanguage(lang)}
+            className={`filter-pill ${selectedLanguages.includes(lang) ? "active" : ""}`}
+          >
+            {lang}
+          </button>
+        ))}
+
+        {FORMATS.map((fmt) => (
+          <button
+            key={fmt}
+            onClick={() => onToggleFormat(fmt)}
+            className={`filter-pill ${selectedFormats.includes(fmt) ? "active" : ""}`}
+          >
+            {fmt}
+          </button>
+        ))}
       </div>
     </div>
   );
 }
 
 /* ===== MOVIE CARD ===== */
-function MovieCard({ movie, index, variant = "default" }: { movie: Movie; index: number; variant?: "default" | "upcoming" }) {
+function MovieCard({ movie, index }: { movie: Movie; index: number }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 16 }}
+      initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.35, delay: index * 0.03 }}
+      transition={{ duration: 0.3, delay: Math.min(index * 0.03, 0.25) }}
     >
-      <Link href={`/movie/${movie.slug}`} className="block no-underline">
+      <Link href={`/movie/${movie.slug}`} className="block no-underline h-full">
         <div className="movie-card h-full">
-          {/* Poster */}
           <div className="poster-wrap">
             <Image
               src={movie.poster_url || "/images/placeholder-poster.svg"}
               alt={movie.title}
               fill
               className="object-cover"
-              sizes="(max-width: 640px) 45vw, (max-width: 1024px) 25vw, 16vw"
+              sizes="(max-width: 640px) 46vw, (max-width: 1024px) 25vw, 18vw"
             />
           </div>
-
-          {/* Info */}
           <div className="card-info">
-            <h5 className="card-title title-case">{movie.title}</h5>
+            <h3 className="card-title title-case">{movie.title}</h3>
             <span className="card-meta">
-              {movie.rating} | {movie.language}
+              {movie.rating || "UA"} | {movie.language || "Hindi"}
             </span>
           </div>
         </div>
@@ -892,19 +802,23 @@ function MovieCard({ movie, index, variant = "default" }: { movie: Movie; index:
 }
 
 /* ===== EMPTY STATE ===== */
-function EmptyState({ icon, title, description }: { icon: React.ReactNode; title: string; description: string }) {
+function EmptyState({
+  icon,
+  title,
+  description,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  description: string;
+}) {
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="flex flex-col items-center justify-center py-20 px-6 rounded-2xl border border-[#E8E8EA] bg-[#F5F5F6]"
-    >
-      <div className="w-16 h-16 rounded-2xl bg-[#E2F1FE] flex items-center justify-center mb-5">
+    <div className="flex flex-col items-center justify-center py-16 px-6 rounded-2xl border border-[#E8E8EA] bg-[#F5F5F6]">
+      <div className="w-16 h-16 rounded-2xl bg-[#E2F1FE] flex items-center justify-center mb-4">
         {icon}
       </div>
-      <h3 className="text-lg font-bold text-[#131316] mb-1.5">{title}</h3>
+      <h3 className="text-lg font-bold text-[#131316] mb-1">{title}</h3>
       <p className="text-[#545459] text-sm max-w-sm text-center leading-relaxed">{description}</p>
-    </motion.div>
+    </div>
   );
 }
 
@@ -914,9 +828,7 @@ function VoucherOffersDashboard({ vouchers }: { vouchers: Voucher[] }) {
   const foods = vouchers.filter((v) => v.voucher_type === "food");
 
   return (
-    <section className="w-full max-w-[1264px] mx-auto px-3 sm:px-0 space-y-10 animate-fade-in">
-      
-      {/* ─── TICKET PROMOS SECTION ─── */}
+    <section className="space-y-10 animate-fade-in">
       {tickets.length > 0 && (
         <div>
           <div className="mb-4 flex items-center gap-3 border-b border-[#E8E8EA] pb-3">
@@ -926,14 +838,9 @@ function VoucherOffersDashboard({ vouchers }: { vouchers: Voucher[] }) {
             </h2>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 w-full">
-            {tickets.map((voucher, index) => (
+            {tickets.map((voucher) => (
               <Link key={voucher.id} href={`/offers/${voucher.id}`} className="no-underline block">
-                <motion.div
-                  initial={{ opacity: 0, y: 16 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: index * 0.05 }}
-                  className="relative rounded-2xl overflow-hidden cursor-pointer group shadow-md hover:shadow-lg transition-all hover:-translate-y-1"
-                >
+                <div className="relative rounded-2xl overflow-hidden cursor-pointer group shadow-md hover:shadow-lg transition-all hover:-translate-y-1">
                   <div className="relative w-full aspect-[2/1]">
                     <Image
                       src={voucher.image_url}
@@ -942,40 +849,32 @@ function VoucherOffersDashboard({ vouchers }: { vouchers: Voucher[] }) {
                       className="object-cover group-hover:scale-[1.03] transition-transform duration-500"
                       sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                     />
-                    {/* Subtle gradient at bottom for Buy Now visibility */}
                     <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/50 to-transparent" />
-                    {/* Buy Now button */}
                     <div className="absolute bottom-3 left-3">
-                      <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white text-[#131316] text-[12px] font-bold shadow-md group-hover:bg-[#E50914] group-hover:text-white transition-colors">
+                      <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white text-[#131316] text-[12px] font-bold shadow-md group-hover:bg-[#0B70D5] group-hover:text-white transition-colors">
                         Buy Now · {formatCurrency(voucher.price)}
                       </span>
                     </div>
                   </div>
-                </motion.div>
+                </div>
               </Link>
             ))}
           </div>
         </div>
       )}
 
-      {/* ─── FOOD VOUCHERS SECTION ─── */}
       {foods.length > 0 && (
         <div>
           <div className="mb-4 flex items-center gap-3 border-b border-[#E8E8EA] pb-3">
             <UtensilsCrossed className="w-5 h-5 text-amber-500" />
             <h2 className="text-xl md:text-2xl font-bold text-[#131316]">
-              Food Vouchers (Combos & Beverages)
+              Food Vouchers (Combos &amp; Beverages)
             </h2>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 w-full">
-            {foods.map((voucher, index) => (
+            {foods.map((voucher) => (
               <Link key={voucher.id} href={`/offers/${voucher.id}`} className="no-underline block">
-                <motion.div
-                  initial={{ opacity: 0, y: 16 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: index * 0.05 }}
-                  className="relative rounded-2xl overflow-hidden cursor-pointer group shadow-md hover:shadow-lg transition-all hover:-translate-y-1"
-                >
+                <div className="relative rounded-2xl overflow-hidden cursor-pointer group shadow-md hover:shadow-lg transition-all hover:-translate-y-1">
                   <div className="relative w-full aspect-[2/1]">
                     <Image
                       src={voucher.image_url}
@@ -984,16 +883,14 @@ function VoucherOffersDashboard({ vouchers }: { vouchers: Voucher[] }) {
                       className="object-cover group-hover:scale-[1.03] transition-transform duration-500"
                       sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                     />
-                    {/* Subtle gradient at bottom for Buy Now visibility */}
                     <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/50 to-transparent" />
-                    {/* Buy Now button */}
                     <div className="absolute bottom-3 left-3">
-                      <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white text-[#131316] text-[12px] font-bold shadow-md group-hover:bg-[#E50914] group-hover:text-white transition-colors">
+                      <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white text-[#131316] text-[12px] font-bold shadow-md group-hover:bg-[#0B70D5] group-hover:text-white transition-colors">
                         Buy Now · {formatCurrency(voucher.price)}
                       </span>
                     </div>
                   </div>
-                </motion.div>
+                </div>
               </Link>
             ))}
           </div>
@@ -1002,7 +899,7 @@ function VoucherOffersDashboard({ vouchers }: { vouchers: Voucher[] }) {
 
       {vouchers.length === 0 && (
         <div className="py-12 text-center text-[#545459]">
-          No exclusive promos or vouchers available at the moment. Please check back later!
+          No exclusive promos or vouchers available at the moment.
         </div>
       )}
     </section>

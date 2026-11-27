@@ -3,19 +3,18 @@ import { getTransactionStatus } from "@/lib/paytm";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifyRateLimiter, getClientIp } from "@/lib/rate-limit";
 import { verifyOrderSchema } from "@/lib/validators/payment";
+import { confirmBookingAtImpact, releaseSeatsAtImpact } from "@/lib/impact/service";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
-    // ─── Rate Limiting ─────────────────────────────────
     const ip = getClientIp(request);
     const rateCheck = verifyRateLimiter.check(ip);
     if (!rateCheck.success) {
       return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
-    // ─── Validate ──────────────────────────────────────
     const rawBody = await request.json();
     const parsed = verifyOrderSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -25,7 +24,6 @@ export async function POST(request: NextRequest) {
     const { orderId } = parsed.data;
     const supabase = createAdminClient();
 
-    // ─── Get Transaction ───────────────────────────────
     const { data: txn } = await supabase
       .from("payment_transactions")
       .select("*")
@@ -36,10 +34,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Transaction not found" }, { status: 404 });
     }
 
-    // ─── Detect if this is a Voucher order ─────────────
     const isVoucherOrder = orderId.startsWith("VCH");
 
-    // Fetch showtime_id from bookings (only for movie orders)
     let showtimeId: string | null = null;
     if (!isVoucherOrder) {
       const { data: bookingInfo } = await supabase
@@ -50,7 +46,6 @@ export async function POST(request: NextRequest) {
       showtimeId = bookingInfo?.showtime_id || null;
     }
 
-    // Already finalized — return cached
     if (txn.status === "success") {
       return NextResponse.json({ status: "success", bookingId: txn.booking_id, showtimeId });
     }
@@ -63,10 +58,9 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // ─── Query Paytm Transaction Status API ────────────
     const statusResult = await getTransactionStatus(orderId);
     const txnStatus = statusResult?.body?.resultInfo?.resultStatus;
-    const txnId = statusResult?.body?.txnId;
+    const txnId = statusResult?.body?.txnId || orderId;
 
     if (txnStatus === "TXN_SUCCESS") {
       await supabase
@@ -93,8 +87,36 @@ export async function POST(request: NextRequest) {
           });
         }
 
-        console.log(`[Paytm Verify] VOUCHER SUCCESS: order=${orderId}`);
         return NextResponse.json({ status: "success", bookingId: txn.booking_id, isVoucher: true });
+      }
+
+      const { data: booking } = await supabase
+        .from("bookings")
+        .select("*")
+        .eq("booking_id", txn.booking_id)
+        .single();
+
+      let impactUpdate: Record<string, unknown> = {};
+      if (booking?.impact_blocked_id && !booking?.impact_reference_id) {
+        const impRes = await confirmBookingAtImpact({
+          bookingId: txn.booking_id,
+          blockedId: booking.impact_blocked_id,
+          transactionNo: txnId,
+          receiptNo: orderId,
+          totalAmount: Number(booking.final_amount) || Number(txn.txn_amount),
+          customerName: booking.customer_name,
+          phone: booking.phone,
+          email: booking.email,
+        });
+
+        if (impRes.confirmed && impRes.referenceId) {
+          impactUpdate = {
+            impact_reference_id: impRes.referenceId,
+            impact_sync_status: "confirmed",
+          };
+        } else if (!impRes.skipped) {
+          impactUpdate = { impact_sync_status: "needs_recovery" };
+        }
       }
 
       await supabase
@@ -103,15 +125,9 @@ export async function POST(request: NextRequest) {
           payment_status: "completed",
           booking_status: "confirmed",
           paytm_order_id: orderId,
+          ...impactUpdate,
         })
         .eq("booking_id", txn.booking_id);
-
-      // Promo code
-      const { data: booking } = await supabase
-        .from("bookings")
-        .select("promo_code_used")
-        .eq("booking_id", txn.booking_id)
-        .single();
 
       if (booking?.promo_code_used) {
         await supabase.rpc("increment_promo_usage", {
@@ -119,7 +135,6 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      console.log(`[Paytm Verify] SUCCESS: order=${orderId}`);
       return NextResponse.json({ status: "success", bookingId: txn.booking_id, showtimeId });
     }
 
@@ -166,7 +181,6 @@ export async function POST(request: NextRequest) {
         .update({ payment_status: "failed" })
         .eq("paytm_order_id", orderId);
 
-      console.log(`[Paytm Verify] VOUCHER FAILED: order=${orderId}`);
       return NextResponse.json({
         status: "failed",
         isVoucher: true,
@@ -174,10 +188,9 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Release seats (movie bookings only)
     const { data: booking } = await supabase
       .from("bookings")
-      .select("showtime_id, selected_seats, booking_status")
+      .select("*, showtime:showtimes(show_date, show_time)")
       .eq("booking_id", txn.booking_id)
       .single();
 
@@ -187,13 +200,28 @@ export async function POST(request: NextRequest) {
         p_seats: booking.selected_seats as string[],
       });
 
+      if (booking.impact_showkey && booking.impact_class_id && booking.impact_theater_id) {
+        const st = booking.showtime as { show_date?: string; show_time?: string } | null;
+        await releaseSeatsAtImpact({
+          showkey: booking.impact_showkey,
+          classId: booking.impact_class_id,
+          showDate: st?.show_date,
+          showTime: st?.show_time,
+          seats: (booking.selected_seats as string[]) || [],
+          theaterId: booking.impact_theater_id,
+        });
+      }
+
       await supabase
         .from("bookings")
-        .update({ payment_status: "failed", booking_status: "cancelled" })
+        .update({
+          payment_status: "failed",
+          booking_status: "cancelled",
+          ...(booking.impact_blocked_id ? { impact_sync_status: "released" } : {}),
+        })
         .eq("booking_id", txn.booking_id);
     }
 
-    console.log(`[Paytm Verify] FAILED: order=${orderId}`);
     return NextResponse.json({
       status: "failed",
       bookingId: txn.booking_id,
@@ -205,4 +233,3 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Failed to verify payment" }, { status: 500 });
   }
 }
-

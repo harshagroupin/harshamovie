@@ -3,6 +3,7 @@
 import { verifyAdmin, createAdminClient } from "@/lib/supabase/admin";
 import type { Showtime } from "@/lib/types";
 import { revalidatePath } from "next/cache";
+import { notifySearchEngines } from "@/lib/seo/indexnow";
 
 /**
  * Public-facing reads use the admin (service-role) client to bypass RLS.
@@ -64,7 +65,26 @@ export async function createShowtime(showtime: Partial<Showtime>): Promise<Showt
     .single();
   if (error) throw new Error(error.message);
   revalidatePath("/", "layout");
+  await notifySearchEngines(["/", "/showtimes"]);
   return data;
+}
+
+export async function getUpcomingShowtimesPublic(): Promise<(Showtime & { movie: { id: string; title: string; slug: string; poster_url: string; language: string; rating: string; duration: number; genre: string[]; movie_format?: string | null } })[]> {
+  try {
+    const supabase = createAdminClient();
+    const today = new Date().toISOString().split("T")[0];
+    const { data, error } = await supabase
+      .from("showtimes")
+      .select("*, movie:movies(*)")
+      .gte("show_date", today)
+      .order("show_date", { ascending: true })
+      .order("show_time", { ascending: true });
+    if (error) throw new Error(error.message);
+    return (data || []).filter((s) => Boolean(s.movie));
+  } catch (e) {
+    console.error("[getUpcomingShowtimesPublic] Error:", e);
+    return [];
+  }
 }
 
 export async function updateShowtime(id: string, updates: Partial<Showtime>): Promise<Showtime> {

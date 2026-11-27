@@ -7,7 +7,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Film, LayoutDashboard, Clapperboard, Clock, Ticket,
   Tag, Image, LogOut, Menu, X, ChevronLeft, ChevronRight,
-  Sparkles, Gift, ClipboardCheck
+  Sparkles, Gift, ClipboardCheck, RefreshCw
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { APP_NAME } from "@/lib/constants";
@@ -19,6 +19,7 @@ const NAV_ITEMS = [
   { label: "Movies", href: "/admin/movies", icon: Clapperboard, badge: null },
   { label: "Showtimes", href: "/admin/showtimes", icon: Clock, badge: null },
   { label: "Bookings", href: "/admin/bookings", icon: Ticket, badge: null },
+  { label: "Impact Sync", href: "/admin/impact-sync", icon: RefreshCw, badge: null },
   { label: "Promo Codes", href: "/admin/promos", icon: Tag, badge: null },
   { label: "Banners", href: "/admin/banners", icon: Sparkles, badge: null },
   { label: "T & V Check", href: "/admin/tv-check", icon: ClipboardCheck, badge: null },

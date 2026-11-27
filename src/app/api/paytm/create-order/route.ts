@@ -13,6 +13,8 @@ import { calculateSubtotal } from "@/lib/seat-layouts";
 import { generateBookingId } from "@/lib/utils";
 import { APP_URL } from "@/lib/constants";
 import { validatePromoCode } from "@/actions/promos";
+import { blockSeatsAtImpact, releaseSeatsAtImpact } from "@/lib/impact/service";
+import type { ImpactShowRate, Showtime } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -76,7 +78,7 @@ export async function POST(request: NextRequest) {
     const input = parsed.data;
     const supabase = createAdminClient();
 
-    // ─── Auto-Release Expired Seat Locks (15 Minutes) ──
+    // ─── Auto-Release Expired Seat Locks ───────────────
     try {
       await supabase.rpc("release_expired_bookings");
     } catch (rpcErr) {
@@ -84,27 +86,41 @@ export async function POST(request: NextRequest) {
     }
 
     // ─── Server-Side Calculations & Verification ───────
-    // Fetch showtime
-    const { data: showtime, error: stErr } = await supabase
+    const { data: showtimeData, error: stErr } = await supabase
       .from("showtimes")
       .select("*")
       .eq("id", input.showtimeId)
       .single();
 
-    if (stErr || !showtime) {
+    if (stErr || !showtimeData) {
       return NextResponse.json({ error: "Showtime not found" }, { status: 404 });
     }
 
-    // Recalculate subtotal
-    const serverSubtotal = calculateSubtotal(input.selectedSeats, showtime.screen_name, {
-      premium: showtime.price_premium,
-      gold: showtime.price_gold,
-      recliner: showtime.price_recliner,
-      base: showtime.price,
-    });
+    const showtime = showtimeData as Showtime;
+    const impactRates = (showtime.impact_rates || []) as ImpactShowRate[];
+
+    // Resolve server-side subtotal (Impact class rate takes precedence when linked)
+    let matchedImpactRate: ImpactShowRate | undefined;
+    if (input.classId && impactRates.length > 0) {
+      matchedImpactRate = impactRates.find((r) => r.classId === input.classId);
+    }
+
+    let serverSubtotal: number;
+    if (matchedImpactRate && matchedImpactRate.price > 0) {
+      serverSubtotal = matchedImpactRate.price * input.selectedSeats.length;
+    } else {
+      serverSubtotal = calculateSubtotal(input.selectedSeats, showtime.screen_name, {
+        premium: showtime.price_premium,
+        gold: showtime.price_gold,
+        recliner: showtime.price_recliner,
+        base: showtime.price,
+      });
+    }
 
     if (!validateAmount(input.subtotal, serverSubtotal)) {
-      console.error(`[CreateOrder] Amount mismatch: client=${input.subtotal} server=${serverSubtotal} ip=${ip}`);
+      console.error(
+        `[CreateOrder] Amount mismatch: client=${input.subtotal} server=${serverSubtotal} ip=${ip}`
+      );
       return NextResponse.json(
         { error: "Price mismatch. Please refresh and try again." },
         { status: 400 }
@@ -119,9 +135,10 @@ export async function POST(request: NextRequest) {
 
     const serverFinalAmount = Math.max(0, serverSubtotal - verifiedDiscount);
 
-    // Mismatch check (never trust client amounts)
     if (Math.abs(input.finalAmount - serverFinalAmount) > 0.01) {
-      console.error(`[CreateOrder] Final amount mismatch: client=${input.finalAmount} server=${serverFinalAmount} ip=${ip}`);
+      console.error(
+        `[CreateOrder] Final amount mismatch: client=${input.finalAmount} server=${serverFinalAmount} ip=${ip}`
+      );
       return NextResponse.json(
         { error: "Amount mismatch. Please refresh and try again." },
         { status: 400 }
@@ -135,7 +152,6 @@ export async function POST(request: NextRequest) {
       input.selectedSeats
     );
 
-    // Already paid?
     const { data: successTxn } = await supabase
       .from("payment_transactions")
       .select("booking_id")
@@ -151,7 +167,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Active pending payment? Expire it and retry with same booking.
     const { data: pendingTxn } = await supabase
       .from("payment_transactions")
       .select("order_id, booking_id, status")
@@ -204,8 +219,6 @@ export async function POST(request: NextRequest) {
           .update({ status: "pending", updated_at: new Date().toISOString() })
           .eq("order_id", newOrderId);
 
-        console.log(`[CreateOrder] Retry: booking=${pendingTxn.booking_id}, order=${newOrderId}`);
-
         return NextResponse.json({
           txnToken,
           orderId: newOrderId,
@@ -225,7 +238,7 @@ export async function POST(request: NextRequest) {
 
     // ─── Fresh Booking Flow ────────────────────────────
 
-    // Check seat availability
+    // 1. Check local seat availability
     const booked = (showtime.booked_seats as string[]) || [];
     const conflicts = input.selectedSeats.filter((s) => booked.includes(s));
     if (conflicts.length > 0) {
@@ -235,7 +248,25 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Lock seats atomically
+    // 2. Block seats at Impact POS (if this showtime is linked to Impact)
+    const effectiveClassId = input.classId || matchedImpactRate?.classId || 1;
+    const impactBlock = await blockSeatsAtImpact({
+      showtime,
+      seats: input.selectedSeats,
+      classId: effectiveClassId,
+      ipAddress: ip,
+      rateId: input.rateId || matchedImpactRate?.rateId,
+      rate: matchedImpactRate?.price,
+    });
+
+    if (!impactBlock.success) {
+      return NextResponse.json(
+        { error: impactBlock.message, impactStatusId: impactBlock.statusId },
+        { status: 409 }
+      );
+    }
+
+    // 3. Lock seats atomically in Supabase
     const { error: lockErr } = await supabase.rpc("book_seats_safe", {
       p_showtime_id: input.showtimeId,
       p_seats: input.selectedSeats,
@@ -243,17 +274,27 @@ export async function POST(request: NextRequest) {
 
     if (lockErr) {
       console.error("[CreateOrder] RPC book_seats_safe failed:", lockErr.message);
+      if (impactBlock.blockedId) {
+        await releaseSeatsAtImpact({
+          showkey: showtime.impact_showkey,
+          classId: effectiveClassId,
+          showDate: showtime.show_date,
+          showTime: showtime.show_time,
+          seats: input.selectedSeats,
+          theaterId: showtime.impact_theater_id,
+        });
+      }
       return NextResponse.json(
         { error: lockErr.message || "Selected seats are no longer available" },
         { status: 409 }
       );
     }
 
-    // Create booking record
+    // 4. Create booking record (including Impact blocking metadata if present)
     const bookingId = generateBookingId();
     const orderId = generateOrderId();
 
-    const { error: bookErr } = await supabase.from("bookings").insert({
+    const bookingPayload: Record<string, unknown> = {
       booking_id: bookingId,
       showtime_id: input.showtimeId,
       customer_name: input.customerName,
@@ -268,7 +309,17 @@ export async function POST(request: NextRequest) {
       payment_status: "initiated",
       booking_status: "pending",
       paytm_order_id: orderId,
-    });
+    };
+
+    if (impactBlock.blockedId) {
+      bookingPayload.impact_blocked_id = impactBlock.blockedId;
+      bookingPayload.impact_class_id = effectiveClassId;
+      bookingPayload.impact_showkey = showtime.impact_showkey;
+      bookingPayload.impact_theater_id = showtime.impact_theater_id;
+      bookingPayload.impact_sync_status = "blocked";
+    }
+
+    const { error: bookErr } = await supabase.from("bookings").insert(bookingPayload);
 
     if (bookErr) {
       console.error("[CreateOrder] Booking insert failed:", bookErr.message);
@@ -276,10 +327,20 @@ export async function POST(request: NextRequest) {
         p_showtime_id: input.showtimeId,
         p_seats: input.selectedSeats,
       });
+      if (impactBlock.blockedId) {
+        await releaseSeatsAtImpact({
+          showkey: showtime.impact_showkey,
+          classId: effectiveClassId,
+          showDate: showtime.show_date,
+          showTime: showtime.show_time,
+          seats: input.selectedSeats,
+          theaterId: showtime.impact_theater_id,
+        });
+      }
       return NextResponse.json({ error: "Failed to create booking" }, { status: 500 });
     }
 
-    // Create payment transaction record
+    // 5. Create payment transaction record
     await supabase.from("payment_transactions").insert({
       booking_id: bookingId,
       order_id: orderId,
@@ -289,14 +350,8 @@ export async function POST(request: NextRequest) {
       idempotency_key: idempotencyKey,
     });
 
-    // Initiate Paytm transaction
+    // 6. Initiate Paytm transaction
     const callbackUrl = `${APP_URL}/api/paytm/callback`;
-
-    console.log("══════════ [CREATE-ORDER DEBUG] ══════════");
-    console.log("[CREATE-ORDER] orderId:", orderId);
-    console.log("[CREATE-ORDER] amount:", serverFinalAmount.toFixed(2));
-    console.log("[CREATE-ORDER] callbackUrl:", callbackUrl);
-    console.log("[CREATE-ORDER] APP_URL:", APP_URL);
 
     try {
       const { txnToken } = await initiateTransaction({
@@ -321,18 +376,31 @@ export async function POST(request: NextRequest) {
         bookingId,
       });
     } catch (paytmErr) {
-      // Full rollback
       console.error("[CreateOrder] Paytm initiate failed:", paytmErr);
-      console.error("[CREATE-ORDER] FULL ERROR:", JSON.stringify(paytmErr, Object.getOwnPropertyNames(paytmErr)));
 
       await supabase.rpc("release_seats_safe", {
         p_showtime_id: input.showtimeId,
         p_seats: input.selectedSeats,
       });
 
+      if (impactBlock.blockedId) {
+        await releaseSeatsAtImpact({
+          showkey: showtime.impact_showkey,
+          classId: effectiveClassId,
+          showDate: showtime.show_date,
+          showTime: showtime.show_time,
+          seats: input.selectedSeats,
+          theaterId: showtime.impact_theater_id,
+        });
+      }
+
       await supabase
         .from("bookings")
-        .update({ booking_status: "cancelled", payment_status: "failed" })
+        .update({
+          booking_status: "cancelled",
+          payment_status: "failed",
+          ...(impactBlock.blockedId ? { impact_sync_status: "released" } : {}),
+        })
         .eq("booking_id", bookingId);
 
       await supabase

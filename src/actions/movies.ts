@@ -3,6 +3,7 @@
 import { createAdminClient, verifyAdmin } from "@/lib/supabase/admin";
 import type { Movie } from "@/lib/types";
 import { revalidatePath } from "next/cache";
+import { pingMovieSEO, notifySearchEngines } from "@/lib/seo/indexnow";
 
 /**
  * Public-facing reads use the admin (service-role) client to bypass RLS.
@@ -104,6 +105,9 @@ export async function createMovie(movie: Partial<Movie>): Promise<Movie> {
     .single();
   if (error) throw new Error(error.message);
   revalidatePath("/", "layout");
+  if (data?.slug) {
+    await pingMovieSEO(data.slug);
+  }
   return data;
 }
 
@@ -118,6 +122,9 @@ export async function updateMovie(id: string, updates: Partial<Movie>): Promise<
     .single();
   if (error) throw new Error(error.message);
   revalidatePath("/", "layout");
+  if (data?.slug) {
+    await pingMovieSEO(data.slug);
+  }
   return data;
 }
 
@@ -127,6 +134,7 @@ export async function deleteMovie(id: string): Promise<void> {
   const { error } = await supabase.from("movies").delete().eq("id", id);
   if (error) throw new Error(error.message);
   revalidatePath("/", "layout");
+  await notifySearchEngines(["/", "/movies", "/showtimes"]);
 }
 
 export async function toggleMovieFeatured(id: string, featured: boolean): Promise<void> {

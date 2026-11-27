@@ -1,26 +1,38 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
-import { useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { motion } from "framer-motion";
+import QRCode from "qrcode";
 import {
-  CheckCircle, Download, MessageCircle, Home, Clock, MapPin, Film,
-  Calendar, Monitor, QrCode, Ticket, AlertTriangle, Loader2, ShieldCheck, Timer,
+  CheckCircle,
+  Download,
+  MessageCircle,
+  Home,
+  Clock,
+  MapPin,
+  Film,
+  Calendar,
+  Monitor,
+  Ticket,
+  AlertTriangle,
+  Timer,
+  Navigation,
+  XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageTransition } from "@/components/shared/page-transition";
 import { useBookingStore } from "@/hooks/use-booking-store";
 import { getBookingById } from "@/actions/bookings";
 import { getUserVoucherById } from "@/actions/vouchers";
-import { useRouter } from "next/navigation";
 import { formatCurrency, formatDate, formatTime } from "@/lib/utils";
 import { BUSINESS } from "@/lib/constants";
+import { toast } from "sonner";
 import type { Booking, Movie, Showtime } from "@/lib/types";
 
-/* ===== COUNTDOWN HOOK ===== */
 function useCountdown(showDate?: string, showTime?: string) {
-  const [timeLeft, setTimeLeft] = useState({ h: 0, m: 0, s: 0, expired: true });
+  const [timeLeft, setTimeLeft] = useState({ h: 0, m: 0, s: 0, expired: true, hoursTotal: 0 });
 
   useEffect(() => {
     if (!showDate || !showTime) return;
@@ -28,21 +40,22 @@ function useCountdown(showDate?: string, showTime?: string) {
     const tick = () => {
       try {
         const [hours, minutes] = showTime.split(":").map(Number);
-        const target = new Date(showDate);
+        const target = new Date(showDate + "T00:00:00");
         target.setHours(hours, minutes, 0, 0);
         const diff = target.getTime() - Date.now();
         if (diff <= 0) {
-          setTimeLeft({ h: 0, m: 0, s: 0, expired: true });
+          setTimeLeft({ h: 0, m: 0, s: 0, expired: true, hoursTotal: 0 });
         } else {
           setTimeLeft({
             h: Math.floor(diff / 3600000),
             m: Math.floor((diff % 3600000) / 60000),
             s: Math.floor((diff % 60000) / 1000),
             expired: false,
+            hoursTotal: diff / 3600000,
           });
         }
       } catch {
-        setTimeLeft({ h: 0, m: 0, s: 0, expired: true });
+        setTimeLeft({ h: 0, m: 0, s: 0, expired: true, hoursTotal: 0 });
       }
     };
 
@@ -60,11 +73,16 @@ export function ConfirmationContent() {
   const bookingId = searchParams.get("id");
   const [booking, setBooking] = useState<Booking | null>(null);
   const [loading, setLoading] = useState(true);
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
+  const [cancelling, setCancelling] = useState(false);
   const { reset } = useBookingStore();
 
   useEffect(() => {
     async function fetchBooking() {
-      if (!bookingId) { setLoading(false); return; }
+      if (!bookingId) {
+        setLoading(false);
+        return;
+      }
       const data = await getBookingById(bookingId);
       if (data) {
         setBooking(data);
@@ -77,8 +95,8 @@ export function ConfirmationContent() {
             router.replace(`/booking/voucher-status?orderId=${voucher.paytm_order_id}`);
             return;
           }
-        } catch (e) {
-          console.error("Voucher fallback check failed:", e);
+        } catch {
+          // Ignore
         }
         setBooking(null);
         setLoading(false);
@@ -87,11 +105,52 @@ export function ConfirmationContent() {
     fetchBooking();
   }, [bookingId, reset, router]);
 
+  // Generate REAL scannable QR code containing ONLY the Booking ID / Impact Reference_ID (per PDF Page 30)
+  useEffect(() => {
+    if (!booking) return;
+    const qrPayload = booking.impact_reference_id || booking.booking_id;
+    QRCode.toDataURL(qrPayload, {
+      width: 240,
+      margin: 1,
+      errorCorrectionLevel: "M",
+      color: {
+        dark: "#0E0E12",
+        light: "#FFFFFF",
+      },
+    })
+      .then((url) => setQrDataUrl(url))
+      .catch((err) => console.error("QR generation failed:", err));
+  }, [booking]);
+
+  const handleCancelTicket = async () => {
+    if (!booking) return;
+    if (!confirm("Are you sure you want to cancel this ticket?")) return;
+    setCancelling(true);
+    try {
+      const res = await fetch("/api/impact/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bookingId: booking.booking_id,
+          phone: booking.phone,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Cancellation failed");
+      toast.success(data.message || "Ticket cancelled");
+      setBooking({ ...booking, booking_status: "cancelled" });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not cancel ticket");
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   if (loading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-white">
-        <div className="w-14 h-14 rounded-2xl bg-[#131316] flex items-center justify-center animate-pulse">
-          <Film className="w-7 h-7 text-white" />
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#FAFAFB]">
+        <div className="w-14 h-14 rounded-2xl bg-[#0E0E12] flex items-center justify-center animate-pulse">
+          <Film className="w-7 h-7 text-[#D91E36]" />
         </div>
       </div>
     );
@@ -99,9 +158,13 @@ export function ConfirmationContent() {
 
   if (!booking) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-white">
-        <p className="text-[#545459]">Booking not found.</p>
-        <Link href="/"><Button>Back to Home</Button></Link>
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[#FAFAFB] px-4 text-center">
+        <p className="text-[#4B4F5C] font-semibold">Booking not found.</p>
+        <Link href="/">
+          <Button className="bg-[#D91E36] hover:bg-[#B5152A] rounded-xl font-bold">
+            Back to Home
+          </Button>
+        </Link>
       </div>
     );
   }
@@ -109,49 +172,67 @@ export function ConfirmationContent() {
   const showtime = booking.showtime;
   const movie = showtime?.movie;
   const isPending = booking.booking_status === "pending";
+  const isCancelled = booking.booking_status === "cancelled";
+  const entryBookingCode = booking.impact_reference_id || booking.booking_id;
 
   return (
     <PageTransition>
-      <div className="min-h-screen pt-8 pb-12 bg-[#F5F5F6] print:pt-0 print:pb-0 print:min-h-0 print:bg-transparent">
-        <div className="max-w-[440px] mx-auto px-4 sm:px-6 print:max-w-[400px] print:w-full print:p-0">
-
-          {/* Success Animation — hidden on print */}
+      <div className="min-h-screen pt-6 pb-24 lg:pb-14 bg-[#F4F5F8] print:pt-0 print:pb-0 print:min-h-0 print:bg-transparent">
+        <div className="max-w-[440px] mx-auto px-4 print:max-w-[400px] print:w-full print:p-0">
+          {/* Status Banner */}
           <motion.div
-            initial={{ scale: 0 }}
-            animate={{ scale: 1 }}
-            transition={{ type: "spring", stiffness: 200, damping: 15 }}
-            className="text-center mb-8 print:hidden"
+            initial={{ scale: 0.9, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            className="text-center mb-6 print:hidden"
           >
-            <motion.div
-              initial={{ scale: 0, rotate: -180 }}
-              animate={{ scale: 1, rotate: 0 }}
-              transition={{ type: "spring", stiffness: 200, damping: 15, delay: 0.2 }}
-              className={`w-20 h-20 rounded-full mx-auto flex items-center justify-center mb-4 ${isPending ? "bg-[#FF9500]/10" : "bg-[#34C759]/10"}`}
+            <div
+              className={`w-16 h-16 rounded-full mx-auto flex items-center justify-center mb-3 ${
+                isCancelled
+                  ? "bg-[#FEF2F2]"
+                  : isPending
+                  ? "bg-[#FFFBEB]"
+                  : "bg-[#F0FDF4]"
+              }`}
             >
-              {isPending ? (
-                <Clock className="w-10 h-10 text-[#FF9500]" />
+              {isCancelled ? (
+                <XCircle className="w-9 h-9 text-[#EF4444]" />
+              ) : isPending ? (
+                <Clock className="w-9 h-9 text-[#F59E0B]" />
               ) : (
-                <CheckCircle className="w-10 h-10 text-[#34C759]" />
+                <CheckCircle className="w-9 h-9 text-[#16A34A]" />
               )}
-            </motion.div>
-            <h1 className="text-2xl font-bold text-[#131316] mb-1">
-              {isPending ? "Request Submitted! 🕒" : "Booking Confirmed! 🎬"}
+            </div>
+            <h1 className="text-2xl font-black text-[#0E0E12] mb-1">
+              {isCancelled
+                ? "Ticket Cancelled"
+                : isPending
+                ? "Booking Pending"
+                : "Booking Confirmed!"}
             </h1>
-            <p className="text-[#545459] text-sm">
-              {isPending ? "Your ticket request is pending approval." : "Your tickets have been booked successfully"}
+            <p className="text-[#717582] text-sm">
+              {isCancelled
+                ? "This booking has been cancelled."
+                : isPending
+                ? "Waiting for payment confirmation."
+                : "Show the QR code below directly at the cinema entrance."}
             </p>
           </motion.div>
 
-          {/* ========== PREMIUM TICKET CARD ========== */}
-          <TicketCard booking={booking} movie={movie} showtime={showtime} isPending={isPending} />
+          {/* ===== E-TICKET CARD ===== */}
+          <TicketCard
+            booking={booking}
+            movie={movie}
+            showtime={showtime}
+            isPending={isPending}
+            isCancelled={isCancelled}
+            qrDataUrl={qrDataUrl}
+            entryBookingCode={entryBookingCode}
+            onCancel={handleCancelTicket}
+            cancelling={cancelling}
+          />
 
           {/* Action Buttons */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.8 }}
-            className="flex flex-col sm:flex-row gap-3 mt-6 print:hidden"
-          >
+          <div className="grid grid-cols-2 gap-2.5 mt-5 print:hidden">
             {booking.booking_status === "confirmed" && (
               <Button
                 variant="outline"
@@ -174,109 +255,128 @@ export function ConfirmationContent() {
                     const printWidth = pdfWidth - margin * 2;
                     const printHeight = (imgProps.height * printWidth) / imgProps.width;
                     pdf.addImage(imgData, "PNG", margin, margin, printWidth, printHeight);
-                    pdf.save(`HarshAMovie_Ticket_${booking.booking_id}.pdf`);
-                  } catch (err: any) {
-                    console.error("PDF generation failed:", err);
-                    alert("Package missing! Please run 'npm install html-to-image' in terminal.");
+                    pdf.save(`HarshAMovie_Ticket_${entryBookingCode}.pdf`);
+                  } catch {
+                    toast.error("Could not generate PDF. Try taking a screenshot.");
                   }
                 }}
-                className="flex-1 rounded-xl gap-2 border-[#E8E8EA] text-[#545459] hover:bg-white hover:text-[#131316]"
+                className="rounded-xl gap-2 bg-white border-[#E6E7EC] text-[#0E0E12] font-bold hover:bg-[#FAFAFB]"
               >
-                <Download className="w-4 h-4" /> Download PDF
+                <Download className="w-4 h-4" /> Save PDF
               </Button>
             )}
+
             <a
-              href={`https://wa.me/${BUSINESS.whatsapp}?text=Hi, I have a booking query. My ${isPending ? "Request" : "Booking"} ID: ${booking.booking_id}`}
+              href={BUSINESS.googleMapsUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex-1"
+              className="no-underline"
             >
               <Button
                 variant="outline"
                 size="lg"
-                className="w-full rounded-xl gap-2 border-[#34C759]/30 text-[#34C759] hover:bg-[#34C759]/10"
+                className="w-full rounded-xl gap-2 bg-white border-[#E6E7EC] text-[#0E0E12] font-bold hover:bg-[#FAFAFB]"
+              >
+                <Navigation className="w-4 h-4 text-[#D91E36]" /> Directions
+              </Button>
+            </a>
+
+            <a
+              href={`https://wa.me/${BUSINESS.whatsapp}?text=${encodeURIComponent(
+                `Hi Harsh A Movie, I have a query regarding Booking ID: ${entryBookingCode}`
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="no-underline"
+            >
+              <Button
+                variant="outline"
+                size="lg"
+                className="w-full rounded-xl gap-2 bg-white border-[#16A34A]/30 text-[#16A34A] font-bold hover:bg-[#F0FDF4]"
               >
                 <MessageCircle className="w-4 h-4" /> WhatsApp
               </Button>
             </a>
-            <Link href="/" className="flex-1">
+
+            <Link href="/" className="no-underline">
               <Button
-                variant="ghost"
+                variant="outline"
                 size="lg"
-                className="w-full rounded-xl gap-2 text-[#545459] hover:text-[#131316] hover:bg-white"
+                className="w-full rounded-xl gap-2 bg-white border-[#E6E7EC] text-[#4B4F5C] font-bold hover:text-[#0E0E12]"
               >
                 <Home className="w-4 h-4" /> Home
               </Button>
             </Link>
-          </motion.div>
+          </div>
         </div>
       </div>
     </PageTransition>
   );
 }
 
-/* ===================================================================
-   PREMIUM TICKET CARD — matches the reference design exactly
-   =================================================================== */
-
 function TicketCard({
   booking,
   movie,
   showtime,
   isPending,
+  isCancelled,
+  qrDataUrl,
+  entryBookingCode,
+  onCancel,
+  cancelling,
 }: {
   booking: Booking;
   movie?: Movie;
   showtime?: Showtime;
   isPending: boolean;
+  isCancelled: boolean;
+  qrDataUrl: string;
+  entryBookingCode: string;
+  onCancel: () => void;
+  cancelling: boolean;
 }) {
   const countdown = useCountdown(showtime?.show_date, showtime?.show_time);
-
-  const seats = (booking.selected_seats as string[]).sort();
+  const seats = [...((booking.selected_seats as string[]) || [])].sort();
   const seatCount = seats.length;
-  const perSeatPrice = seatCount > 0 ? booking.subtotal / seatCount : 0;
-  const convenienceFee = 0; // adjust if you track this separately
-  const totalAmount = booking.final_amount;
+  const canCancel = booking.booking_status === "confirmed" && !countdown.expired && countdown.hoursTotal >= 4;
 
   return (
     <motion.div
       id="ticket-card"
-      initial={{ opacity: 0, y: 20 }}
+      initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: 0.2 }}
-      className="bg-white rounded-3xl overflow-hidden shadow-xl print:shadow-none print:break-inside-avoid"
-      style={{ fontFamily: "'Inter', 'system-ui', sans-serif" }}
+      className="bg-white rounded-3xl overflow-hidden shadow-xl border border-[#E6E7EC] print:shadow-none print:break-inside-avoid"
     >
-      {/* ── HEADER: Dark branded strip ── */}
-      <div className="bg-[#1a1a2e] px-5 py-4 flex items-center justify-between">
+      {/* Header */}
+      <div className="bg-[#0E0E12] px-5 py-4 flex items-center justify-between">
         <div>
-          <p className="text-white font-extrabold text-lg tracking-wider leading-none" style={{ fontFamily: "'Georgia', serif" }}>
-            HARSHA
+          <p className="text-white font-black text-lg tracking-wider leading-none">
+            HARSH A MOVIE
           </p>
-          <p className="text-white/60 text-[10px] font-bold tracking-[0.25em] uppercase -mt-0.5">MOVIES</p>
-        </div>
-        <div className="text-right flex flex-col items-end gap-1">
-          {!isPending ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border-2 border-[#34C759] text-[#34C759] text-[11px] font-bold tracking-wide">
-              <CheckCircle className="w-3.5 h-3.5" /> CONFIRMED
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border-2 border-[#FF9500] text-[#FF9500] text-[11px] font-bold tracking-wide">
-              <Clock className="w-3.5 h-3.5" /> PENDING
-            </span>
-          )}
-          <p className="text-white/50 text-[10px] font-medium">
-            Enjoy Your Show! 🎬
+          <p className="text-[#C89B3C] text-[10px] font-bold tracking-[0.2em] uppercase mt-1">
+            Official E-Ticket • Karnal
           </p>
         </div>
+        {isCancelled ? (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#EF4444] text-[#EF4444] text-[10px] font-extrabold">
+            CANCELLED
+          </span>
+        ) : isPending ? (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#F59E0B] text-[#F59E0B] text-[10px] font-extrabold">
+            PENDING
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#22C55E] text-[#22C55E] text-[10px] font-extrabold">
+            <CheckCircle className="w-3 h-3" /> CONFIRMED
+          </span>
+        )}
       </div>
 
-      {/* ── MOVIE INFO ── */}
-      <div className="px-5 pt-5 pb-4">
+      {/* Movie Info */}
+      <div className="p-5">
         <div className="flex gap-4">
-          {/* Poster */}
           {movie?.poster_url && (
-            <div className="w-[110px] h-[160px] rounded-2xl overflow-hidden shrink-0 shadow-lg border border-[#E8E8EA] bg-[#F5F5F6]">
+            <div className="w-[92px] h-[136px] rounded-2xl overflow-hidden shrink-0 shadow border border-[#E6E7EC] bg-[#F4F5F8]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={movie.poster_url}
@@ -287,39 +387,33 @@ function TicketCard({
             </div>
           )}
 
-          {/* Details */}
-          <div className="flex flex-col justify-center flex-1 min-w-0">
-            <h2 className="font-extrabold text-xl text-[#131316] leading-tight mb-1 truncate">
+          <div className="flex-1 min-w-0 flex flex-col justify-center">
+            <h2 className="font-black text-lg text-[#0E0E12] leading-snug mb-0.5">
               {movie?.title || "Movie"}
             </h2>
-            <p className="text-[13px] text-[#8E8E93] mb-3">
-              {movie?.language}{movie?.rating ? ` • ${movie.rating}` : ""}
+            <p className="text-xs text-[#717582] font-semibold mb-3">
+              {movie?.language || "Hindi"}
+              {movie?.rating ? ` • ${movie.rating}` : ""}
+              {movie?.movie_format ? ` • ${movie.movie_format}` : ""}
             </p>
 
-            <div className="space-y-2">
-              <div className="flex items-center gap-2.5">
-                <Calendar className="w-4 h-4 text-[#E50914] shrink-0" />
-                <span className="text-[13px] font-semibold text-[#131316]">
-                  {showtime?.show_date ? formatDate(showtime.show_date) : "N/A"}
-                </span>
+            <div className="space-y-1.5 text-xs">
+              <div className="flex items-center gap-2 text-[#0E0E12] font-bold">
+                <Calendar className="w-3.5 h-3.5 text-[#D91E36] shrink-0" />
+                <span>{showtime?.show_date ? formatDate(showtime.show_date) : "N/A"}</span>
               </div>
-              <div className="flex items-center gap-2.5">
-                <Clock className="w-4 h-4 text-[#E50914] shrink-0" />
-                <span className="text-[13px] font-bold text-[#131316]">
-                  {showtime?.show_time ? formatTime(showtime.show_time) : "N/A"}
-                </span>
+              <div className="flex items-center gap-2 text-[#0E0E12] font-extrabold">
+                <Clock className="w-3.5 h-3.5 text-[#D91E36] shrink-0" />
+                <span>{showtime?.show_time ? formatTime(showtime.show_time) : "N/A"}</span>
               </div>
-              <div className="flex items-center gap-2.5">
-                <MapPin className="w-4 h-4 text-[#E50914] shrink-0" />
-                <div>
-                  <p className="text-[13px] font-semibold text-[#131316] leading-tight">Harsh A Movie</p>
-                  <p className="text-[11px] text-[#8E8E93] leading-tight">{BUSINESS.streetAddress}, {BUSINESS.city}</p>
-                </div>
+              <div className="flex items-center gap-2 text-[#0E0E12] font-bold">
+                <Monitor className="w-3.5 h-3.5 text-[#D91E36] shrink-0" />
+                <span>{showtime?.screen_name || "Audi 1"}</span>
               </div>
-              <div className="flex items-center gap-2.5">
-                <Monitor className="w-4 h-4 text-[#E50914] shrink-0" />
-                <span className="text-[13px] font-bold text-[#131316]">
-                  {showtime?.screen_name || "Screen 1"}
+              <div className="flex items-start gap-2 text-[#717582]">
+                <MapPin className="w-3.5 h-3.5 text-[#D91E36] shrink-0 mt-0.5" />
+                <span className="leading-tight">
+                  {BUSINESS.streetAddress}, {BUSINESS.city}
                 </span>
               </div>
             </div>
@@ -327,144 +421,115 @@ function TicketCard({
         </div>
       </div>
 
-      {/* ── COUNTDOWN TIMER ── */}
-      {!isPending && !countdown.expired && (
-        <div className="mx-5 mb-4 px-4 py-3 rounded-2xl bg-[#F0FFF4] border border-[#34C759]/20 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-white border border-[#34C759]/20 flex items-center justify-center shrink-0">
-            <Timer className="w-5 h-5 text-[#34C759]" />
-          </div>
+      {/* Countdown */}
+      {!isPending && !isCancelled && !countdown.expired && (
+        <div className="mx-5 mb-4 px-4 py-2.5 rounded-2xl bg-[#F0FDF4] border border-[#16A34A]/20 flex items-center gap-3">
+          <Timer className="w-5 h-5 text-[#16A34A] shrink-0" />
           <div>
-            <p className="text-[10px] font-bold text-[#34C759] uppercase tracking-wider">Show Starts In</p>
-            <p className="text-xl font-black text-[#131316] tracking-tight">
-              {String(countdown.h).padStart(2, "0")}h{" "}
-              {String(countdown.m).padStart(2, "0")}m{" "}
+            <p className="text-[10px] font-bold text-[#16A34A] uppercase tracking-wider">
+              Show Starts In
+            </p>
+            <p className="text-base font-black text-[#0E0E12]">
+              {String(countdown.h).padStart(2, "0")}h {String(countdown.m).padStart(2, "0")}m{" "}
               {String(countdown.s).padStart(2, "0")}s
             </p>
           </div>
         </div>
       )}
 
-      {/* ── DIVIDER (tear line) ── */}
-      <div className="relative flex items-center mx-0">
-        <div className="absolute left-0 w-4 h-8 bg-[#F5F5F6] rounded-r-full print:bg-white" />
-        <div className="w-full border-t-2 border-dashed border-[#E8E8EA]" />
-        <div className="absolute right-0 w-4 h-8 bg-[#F5F5F6] rounded-l-full print:bg-white" />
+      {/* Tear Divider */}
+      <div className="relative flex items-center my-1">
+        <div className="absolute left-0 w-4 h-8 bg-[#F4F5F8] rounded-r-full print:bg-white" />
+        <div className="w-full border-t-2 border-dashed border-[#E6E7EC]" />
+        <div className="absolute right-0 w-4 h-8 bg-[#F4F5F8] rounded-l-full print:bg-white" />
       </div>
 
-      {/* ── SEATS + PRICING ── */}
-      <div className="px-5 py-4">
-        <div className="flex gap-4">
-          {/* Seats */}
-          <div className="shrink-0">
-            <div className="flex items-center gap-2 mb-2">
-              <div className="w-8 h-8 rounded-lg bg-[#E50914]/10 flex items-center justify-center">
-                <Ticket className="w-4 h-4 text-[#E50914]" />
-              </div>
-              <span className="text-[11px] font-bold text-[#8E8E93] uppercase tracking-wider">Seats</span>
-            </div>
-            <p className="text-2xl font-black text-[#131316] tracking-wide">
+      {/* Real Scannable QR Code + Booking ID (PDF Page 30 Compliant) */}
+      <div className="p-5 flex flex-col items-center text-center">
+        <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-[#717582] mb-2">
+          Scan QR at Cinema Entrance
+        </p>
+
+        {qrDataUrl ? (
+          <div className="p-2.5 rounded-2xl bg-white border-2 border-[#0E0E12]/10 shadow-sm mb-3">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={qrDataUrl}
+              alt={`Booking QR Code ${entryBookingCode}`}
+              className="w-40 h-40 object-contain"
+            />
+          </div>
+        ) : (
+          <div className="w-40 h-40 rounded-2xl bg-[#F4F5F8] animate-pulse mb-3" />
+        )}
+
+        <p className="text-[10px] font-bold uppercase tracking-wider text-[#717582]">
+          {booking.impact_reference_id ? "Cinema Entry Booking ID" : "Booking ID"}
+        </p>
+        <p className="text-xl font-black font-mono text-[#D91E36] tracking-wider">
+          {entryBookingCode}
+        </p>
+        {booking.impact_reference_id && booking.impact_reference_id !== booking.booking_id && (
+          <p className="text-[11px] font-mono text-[#717582] mt-0.5">
+            Order Ref: {booking.booking_id}
+          </p>
+        )}
+      </div>
+
+      {/* Seats & Total */}
+      <div className="mx-5 mb-5 p-4 rounded-2xl bg-[#FAFAFB] border border-[#E6E7EC] space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#717582] flex items-center gap-1">
+              <Ticket className="w-3 h-3 text-[#D91E36]" /> Seats ({seatCount})
+            </p>
+            <p className="text-base font-black text-[#0E0E12] mt-0.5 break-words">
               {seats.join(", ")}
             </p>
-            <p className="text-[12px] text-[#8E8E93] font-medium">{seatCount} {seatCount === 1 ? "Seat" : "Seats"}</p>
           </div>
+          <div className="text-right shrink-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#717582]">
+              Amount Paid
+            </p>
+            <p className="text-lg font-black text-[#D91E36] mt-0.5">
+              {formatCurrency(booking.final_amount)}
+            </p>
+          </div>
+        </div>
 
-          {/* Pricing */}
-          <div className="flex-1 border-l border-[#E8E8EA] pl-4">
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-[13px]">
-                <span className="text-[#545459]">Ticket Price ({seatCount} × {formatCurrency(perSeatPrice)})</span>
-                <span className="font-semibold text-[#131316]">{formatCurrency(booking.subtotal)}</span>
-              </div>
-              {booking.discount > 0 && (
-                <div className="flex justify-between text-[13px]">
-                  <span className="text-[#34C759]">Discount{booking.promo_code_used ? ` (${booking.promo_code_used})` : ""}</span>
-                  <span className="font-semibold text-[#34C759]">-{formatCurrency(booking.discount)}</span>
-                </div>
-              )}
-              {convenienceFee > 0 && (
-                <div className="flex justify-between text-[13px]">
-                  <span className="text-[#545459]">Convenience Fee</span>
-                  <span className="font-semibold text-[#131316]">{formatCurrency(convenienceFee)}</span>
-                </div>
-              )}
-              <div className="border-t border-[#E8E8EA] pt-1.5 mt-1.5 flex justify-between">
-                <span className="text-[14px] font-bold text-[#131316]">TOTAL AMOUNT</span>
-                <span className="text-lg font-black text-[#E50914]">{formatCurrency(totalAmount)}</span>
-              </div>
-            </div>
-          </div>
+        <div className="pt-2.5 border-t border-[#E6E7EC] flex items-center justify-between text-[11px] text-[#717582]">
+          <span>{booking.customer_name}</span>
+          <span>{booking.phone}</span>
         </div>
       </div>
 
-      {/* ── QR + BOOKING ID + BARCODE ── */}
-      <div className="mx-5 mb-4 p-4 rounded-2xl bg-[#FAFAFA] border border-[#E8E8EA]">
-        <div className="flex items-center gap-4">
-          {/* Booking ID */}
-          <div className="flex-1 min-w-0">
-            <p className="text-[10px] font-bold text-[#8E8E93] uppercase tracking-wider mb-0.5">Booking ID</p>
-            <p className="text-base font-black text-[#E50914] tracking-wider font-mono truncate">{booking.booking_id}</p>
-            <p className="text-[10px] text-[#8E8E93] mt-1">
-              Booked on {new Date(booking.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
-              {", "}
-              {new Date(booking.created_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
-            </p>
-          </div>
-
-          {/* QR Code */}
-          <div className="flex flex-col items-center shrink-0 border-l border-[#E8E8EA] pl-4">
-            <div className="w-14 h-14 rounded-xl bg-white border border-[#E8E8EA] flex items-center justify-center mb-1">
-              <QrCode className="w-9 h-9 text-[#131316]" />
-            </div>
-          </div>
-
-          {/* Barcode */}
-          <div className="flex flex-col items-center shrink-0 border-l border-[#E8E8EA] pl-4">
-            <p className="text-[9px] font-bold text-[#8E8E93] uppercase tracking-wider mb-1">Scan at Cinema</p>
-            {/* Barcode visual */}
-            <div className="flex gap-[1px] h-8 items-end">
-              {Array.from({ length: 20 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="bg-[#131316] rounded-[0.5px]"
-                  style={{
-                    width: i % 3 === 0 ? "2px" : "1px",
-                    height: `${20 + (i % 5) * 3}px`,
-                  }}
-                />
-              ))}
-            </div>
-            <p className="text-[7px] text-[#8E8E93] font-mono mt-0.5 tracking-wider">
-              Show this QR code
-            </p>
-            <p className="text-[7px] text-[#8E8E93] font-mono tracking-wider">
-              at the time of entry
-            </p>
-          </div>
+      {/* Cancel Option (Only when >4 hrs before show) */}
+      {canCancel && (
+        <div className="px-5 pb-4 text-center print:hidden">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={cancelling}
+            className="text-xs font-bold text-[#717582] hover:text-[#EF4444] underline cursor-pointer bg-transparent border-0"
+          >
+            {cancelling ? "Cancelling ticket..." : "Cancel Ticket (Available >4 hrs before show)"}
+          </button>
         </div>
-      </div>
+      )}
 
-      {/* ── FOOTER STRIP — 3 info icons ── */}
-      <div className="bg-[#FAFAFA] border-t border-[#E8E8EA] px-5 py-3 grid grid-cols-3 gap-3">
-        <div className="flex flex-col items-center text-center gap-1">
-          <div className="w-8 h-8 rounded-full bg-white border border-[#E8E8EA] flex items-center justify-center">
-            <Ticket className="w-4 h-4 text-[#131316]" />
-          </div>
-          <p className="text-[10px] font-bold text-[#131316] uppercase">E-Ticket</p>
-          <p className="text-[8px] text-[#8E8E93] leading-tight">Keep your ticket ready for scanning</p>
+      {/* Footer Info Strip */}
+      <div className="bg-[#FAFAFB] border-t border-[#E6E7EC] px-4 py-3 grid grid-cols-3 gap-2 text-center">
+        <div>
+          <Ticket className="w-4 h-4 text-[#0E0E12] mx-auto mb-1" />
+          <p className="text-[10px] font-extrabold text-[#0E0E12]">Direct QR Entry</p>
         </div>
-        <div className="flex flex-col items-center text-center gap-1">
-          <div className="w-8 h-8 rounded-full bg-white border border-[#E8E8EA] flex items-center justify-center">
-            <AlertTriangle className="w-4 h-4 text-[#E50914]" />
-          </div>
-          <p className="text-[10px] font-bold text-[#131316] uppercase">No Refund</p>
-          <p className="text-[8px] text-[#8E8E93] leading-tight">Tickets once booked cannot be refunded</p>
+        <div>
+          <AlertTriangle className="w-4 h-4 text-[#D91E36] mx-auto mb-1" />
+          <p className="text-[10px] font-extrabold text-[#0E0E12]">Valid for Show Only</p>
         </div>
-        <div className="flex flex-col items-center text-center gap-1">
-          <div className="w-8 h-8 rounded-full bg-white border border-[#E8E8EA] flex items-center justify-center">
-            <Clock className="w-4 h-4 text-[#FF9500]" />
-          </div>
-          <p className="text-[10px] font-bold text-[#131316] uppercase">Arrive Early</p>
-          <p className="text-[8px] text-[#8E8E93] leading-tight">Reach at least 15 mins before show time</p>
+        <div>
+          <Clock className="w-4 h-4 text-[#C89B3C] mx-auto mb-1" />
+          <p className="text-[10px] font-extrabold text-[#0E0E12]">Arrive 15m Early</p>
         </div>
       </div>
     </motion.div>

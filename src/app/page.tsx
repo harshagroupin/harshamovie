@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { getMovies, getFeaturedMovies } from "@/actions/movies";
 import { getActiveVouchers } from "@/actions/vouchers";
 import { Navbar } from "@/components/layout/navbar";
@@ -7,9 +8,10 @@ import { APP_NAME, APP_URL, HOMEPAGE_FAQS, BUSINESS } from "@/lib/constants";
 import {
   generateBreadcrumbSchema,
   generateFAQSchema,
+  generateMovieItemListSchema,
 } from "@/lib/schema";
 
-export const revalidate = 60; // Revalidate cache every 60 seconds
+export const revalidate = 60;
 
 export default async function HomePage() {
   const [movies, featured, vouchers] = await Promise.all([
@@ -18,7 +20,6 @@ export default async function HomePage() {
     getActiveVouchers(),
   ]);
 
-  // Server-rendered schemas for SEO
   const breadcrumbSchema = generateBreadcrumbSchema([
     { name: "Home", url: APP_URL },
   ]);
@@ -27,21 +28,18 @@ export default async function HomePage() {
     HOMEPAGE_FAQS.map((f) => ({ question: f.question, answer: f.answer }))
   );
 
-  // Build dynamic movie names for AEO
-  const nowShowingNames = movies
-    .filter((m) => {
-      const rel = new Date(m.release_date);
-      rel.setHours(0, 0, 0, 0);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      return rel <= today;
-    })
-    .slice(0, 5)
-    .map((m) => m.title);
+  const itemListSchema = generateMovieItemListSchema(movies);
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const nowShowingMovies = movies.filter((m) => {
+    const rel = new Date(m.release_date);
+    rel.setHours(0, 0, 0, 0);
+    return rel <= today;
+  });
 
   return (
     <>
-      {/* Server-rendered JSON-LD for Google + AI crawlers */}
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbSchema) }}
@@ -50,68 +48,92 @@ export default async function HomePage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema) }}
       />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(itemListSchema) }}
+      />
 
       <Navbar />
       <main>
-        <HomeContent movies={movies} featuredMovies={featured} vouchers={vouchers} />
+        <HomeContent
+          movies={movies}
+          featuredMovies={featured.length > 0 ? featured : nowShowingMovies.slice(0, 5)}
+          vouchers={vouchers}
+        />
 
-        {/* ===== SERVER-RENDERED SEO CONTENT FOR AEO/GEO ===== */}
-        <section className="w-full max-w-[1264px] mx-auto px-6 sm:px-0 py-12 border-t border-[#E8E8EA]">
-          {/* Answer Block — optimized for AI Overview / Featured Snippet */}
-          <div className="mb-12">
-            <h2 className="text-2xl font-bold text-[#131316] mb-4">
-              {APP_NAME} — Premium Cinema in {BUSINESS.city}
-            </h2>
-            <p className="text-[15px] text-[#545459] leading-relaxed max-w-3xl">
-              <strong>{APP_NAME}</strong> is a premium movie theater located at{" "}
-              <strong>{BUSINESS.address}</strong>. Featuring{" "}
-              <strong>{BUSINESS.screens} screens</strong> with{" "}
-              <strong>Dolby Atmos surround sound</strong>,{" "}
-              <strong>luxury recliner seating</strong>, and{" "}
-              <strong>3D projection</strong>, it is the top-rated cinema
-              destination in {BUSINESS.city}, {BUSINESS.state}. Ticket prices
-              range from <strong>₹150 to ₹500</strong>. The theater is open
-              daily from <strong>{BUSINESS.hours}</strong>.
-            </p>
-          </div>
+        {/* ===== SERVER-RENDERED SEO / AEO / GEO SECTION ===== */}
+        <section className="w-full bg-white border-t border-[#E8E8EA] py-12">
+          <div className="container-app space-y-10">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="lg:col-span-2">
+                <h2 className="text-xl sm:text-2xl font-bold text-[#131316] mb-3">
+                  {APP_NAME} — Premium Cinema in {BUSINESS.city}
+                </h2>
+                <p className="aeo-answer text-[14px] sm:text-[15px] text-[#545459] leading-relaxed">
+                  <strong>{APP_NAME}</strong> is a premier movie theater located at{" "}
+                  <strong>{BUSINESS.address}</strong>. Featuring{" "}
+                  <strong>{BUSINESS.screens} screens</strong> with{" "}
+                  <strong>Dolby Atmos surround sound</strong>,{" "}
+                  <strong>luxury recliner seating</strong>, and{" "}
+                  <strong>2D &amp; 3D projection</strong>, you can book tickets directly online at{" "}
+                  <Link href="/" className="text-[#0B70D5] font-semibold hover:underline">
+                    harshamovies.com
+                  </Link>{" "}
+                  with live seat selection and instant QR entry. Ticket prices range from{" "}
+                  <strong>₹150 to ₹500</strong>, open daily from <strong>{BUSINESS.hours}</strong>.
+                </p>
+              </div>
 
-          {/* Now Showing summary for AI crawlers */}
-          {nowShowingNames.length > 0 && (
-            <div className="mb-12">
-              <h3 className="text-lg font-bold text-[#131316] mb-3">
-                Movies Now Showing at {APP_NAME}
-              </h3>
-              <p className="text-[14px] text-[#545459] leading-relaxed">
-                Currently showing:{" "}
-                <strong>{nowShowingNames.join(", ")}</strong>.{" "}
-                Book tickets online at{" "}
-                <a href={APP_URL} className="text-[#0B70D5] font-semibold hover:underline">
-                  harshamovies.com
-                </a>{" "}
-                for the latest showtimes and seat availability.
-              </p>
-            </div>
-          )}
-
-          {/* FAQ Section — AEO optimized, server-rendered */}
-          <div>
-            <h3 className="text-lg font-bold text-[#131316] mb-6">
-              Frequently Asked Questions about {APP_NAME}
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {HOMEPAGE_FAQS.map((faq, idx) => (
-                <div
-                  key={idx}
-                  className="p-5 rounded-xl border border-[#E8E8EA] bg-[#FAFAFA]"
-                >
-                  <h4 className="text-[15px] font-bold text-[#131316] mb-2">
-                    {faq.question}
-                  </h4>
-                  <p className="text-[13px] text-[#545459] leading-relaxed">
-                    {faq.answer}
-                  </p>
+              {nowShowingMovies.length > 0 && (
+                <div className="aeo-summary p-5 rounded-2xl bg-[#FAFAFA] border border-[#E8E8EA]">
+                  <h3 className="text-sm font-bold text-[#131316] mb-3">
+                    Now Showing at {APP_NAME}
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {nowShowingMovies.slice(0, 8).map((m) => (
+                      <Link
+                        key={m.id}
+                        href={`/movie/${m.slug}`}
+                        className="px-3 py-1 rounded-lg bg-white border border-[#E8E8EA] hover:border-[#0B70D5] text-xs font-semibold text-[#131316] hover:text-[#0B70D5] transition-colors no-underline"
+                      >
+                        {m.title}
+                      </Link>
+                    ))}
+                  </div>
+                  <div className="mt-3.5 flex gap-4 text-xs font-bold">
+                    <Link href="/showtimes" className="text-[#0B70D5] hover:underline no-underline">
+                      Today&apos;s Showtimes →
+                    </Link>
+                    <Link href="/movies" className="text-[#545459] hover:text-[#131316] no-underline">
+                      All Movies →
+                    </Link>
+                  </div>
                 </div>
-              ))}
+              )}
+            </div>
+
+            <div>
+              <h3 className="text-lg font-bold text-[#131316] mb-4">
+                Frequently Asked Questions about {APP_NAME}
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {HOMEPAGE_FAQS.map((faq, idx) => (
+                  <details
+                    key={idx}
+                    className="group rounded-xl border border-[#E8E8EA] bg-[#FAFAFA] open:bg-white transition-all"
+                  >
+                    <summary className="cursor-pointer list-none flex items-center justify-between gap-3 p-4 text-[14px] font-bold text-[#131316]">
+                      <span>{faq.question}</span>
+                      <span className="text-[#8E8E93] group-open:rotate-45 transition-transform text-lg leading-none shrink-0">
+                        +
+                      </span>
+                    </summary>
+                    <p className="px-4 pb-4 text-[13px] text-[#545459] leading-relaxed">
+                      {faq.answer}
+                    </p>
+                  </details>
+                ))}
+              </div>
             </div>
           </div>
         </section>

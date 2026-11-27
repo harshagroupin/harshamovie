@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import type { BookingState, BookingActions, Movie, Showtime } from "@/lib/types";
+import type {
+  BookingState,
+  BookingActions,
+  Movie,
+  Showtime,
+  SelectedSeatMeta,
+} from "@/lib/types";
 import { calculateSubtotal } from "@/lib/seat-layouts";
 
 const initialState: BookingState = {
@@ -15,6 +21,11 @@ const initialState: BookingState = {
   price_gold: 0,
   price_recliner: 0,
   selectedSeats: [],
+  selectedSeatMeta: {},
+  selectedClassId: null,
+  selectedClassName: null,
+  selectedRateId: null,
+  selectedSeatPrice: null,
   customerName: "",
   phone: "",
   email: "",
@@ -46,14 +57,65 @@ export const useBookingStore = create<BookingState & BookingActions>(
         price_gold: showtime.price_gold || showtime.price,
         price_recliner: showtime.price_recliner || showtime.price,
         selectedSeats: [],
+        selectedSeatMeta: {},
+        selectedClassId: null,
+        selectedClassName: null,
+        selectedRateId: null,
+        selectedSeatPrice: null,
       }),
 
-    toggleSeat: (seatId: string) =>
+    toggleSeat: (seatId: string, meta?: SelectedSeatMeta) =>
       set((state) => {
-        const seats = state.selectedSeats.includes(seatId)
-          ? state.selectedSeats.filter((s) => s !== seatId)
-          : [...state.selectedSeats, seatId];
-        return { selectedSeats: seats };
+        const exists = state.selectedSeats.includes(seatId);
+        if (exists) {
+          const nextSeats = state.selectedSeats.filter((s) => s !== seatId);
+          const nextMeta = { ...state.selectedSeatMeta };
+          delete nextMeta[seatId];
+
+          if (nextSeats.length === 0) {
+            return {
+              selectedSeats: [],
+              selectedSeatMeta: {},
+              selectedClassId: null,
+              selectedClassName: null,
+              selectedRateId: null,
+              selectedSeatPrice: null,
+            };
+          }
+          return {
+            selectedSeats: nextSeats,
+            selectedSeatMeta: nextMeta,
+          };
+        }
+
+        // Max 10 seats per transaction
+        if (state.selectedSeats.length >= 10) {
+          return state;
+        }
+
+        const nextMeta = { ...state.selectedSeatMeta };
+        if (meta) {
+          nextMeta[seatId] = meta;
+        }
+
+        return {
+          selectedSeats: [...state.selectedSeats, seatId],
+          selectedSeatMeta: nextMeta,
+          selectedClassId: meta?.classId ?? state.selectedClassId,
+          selectedClassName: meta?.className ?? state.selectedClassName,
+          selectedRateId: meta?.rateId ?? state.selectedRateId,
+          selectedSeatPrice: meta?.price ?? state.selectedSeatPrice,
+        };
+      }),
+
+    clearSeats: () =>
+      set({
+        selectedSeats: [],
+        selectedSeatMeta: {},
+        selectedClassId: null,
+        selectedClassName: null,
+        selectedRateId: null,
+        selectedSeatPrice: null,
       }),
 
     setCustomerInfo: (info) =>
@@ -73,11 +135,24 @@ export const useBookingStore = create<BookingState & BookingActions>(
 
     getSubtotal: () => {
       const state = get();
+      if (state.selectedSeats.length === 0) return 0;
+
+      // Prefer exact per-seat metadata (from Impact live rates or local sections)
+      const hasAllMeta = state.selectedSeats.every(
+        (s) => state.selectedSeatMeta[s] && state.selectedSeatMeta[s].price > 0
+      );
+      if (hasAllMeta) {
+        return state.selectedSeats.reduce(
+          (sum, seatId) => sum + (state.selectedSeatMeta[seatId]?.price || 0),
+          0
+        );
+      }
+
       return calculateSubtotal(state.selectedSeats, state.screenName, {
         premium: state.price_premium,
         gold: state.price_gold,
         recliner: state.price_recliner,
-        base: state.price
+        base: state.price,
       });
     },
 

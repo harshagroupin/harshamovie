@@ -7,6 +7,7 @@ import { updateBookedSeats } from "./showtimes";
 import { revalidatePath } from "next/cache";
 import { calculateSubtotal } from "@/lib/seat-layouts";
 import { getTransactionStatus } from "@/lib/paytm";
+import { confirmBookingAtImpact, releaseSeatsAtImpact } from "@/lib/impact/service";
 
 interface CreateBookingInput {
   showtimeId: string;
@@ -230,9 +231,9 @@ export async function cancelPendingBooking(orderId: string): Promise<{ success: 
   const bookingId = txn.booking_id;
 
   // Get booking details
-  const { data: booking, error: bErr } = await supabase
+  const { data: booking } = await supabase
     .from("bookings")
-    .select("showtime_id, selected_seats, booking_status, promo_code_used")
+    .select("*, showtime:showtimes(show_date, show_time)")
     .eq("booking_id", bookingId)
     .single();
 
@@ -251,7 +252,7 @@ export async function cancelPendingBooking(orderId: string): Promise<{ success: 
   try {
     const statusResult = await getTransactionStatus(orderId);
     const txnStatus = statusResult?.body?.resultInfo?.resultStatus;
-    const txnId = statusResult?.body?.txnId || txn.txn_id;
+    const txnId = statusResult?.body?.txnId || txn.txn_id || orderId;
 
     if (txnStatus === "TXN_SUCCESS") {
       // Confirm the booking
@@ -265,12 +266,33 @@ export async function cancelPendingBooking(orderId: string): Promise<{ success: 
         })
         .eq("order_id", orderId);
 
+      let impactUpdate: Record<string, unknown> = {};
+      if (booking?.impact_blocked_id && !booking?.impact_reference_id) {
+        const impRes = await confirmBookingAtImpact({
+          bookingId,
+          blockedId: booking.impact_blocked_id,
+          transactionNo: txnId,
+          receiptNo: orderId,
+          totalAmount: Number(booking.final_amount) || Number(txn.txn_amount),
+          customerName: booking.customer_name,
+          phone: booking.phone,
+          email: booking.email,
+        });
+        if (impRes.confirmed && impRes.referenceId) {
+          impactUpdate = {
+            impact_reference_id: impRes.referenceId,
+            impact_sync_status: "confirmed",
+          };
+        }
+      }
+
       await supabase
         .from("bookings")
         .update({
           payment_status: "completed",
           booking_status: "confirmed",
           paytm_order_id: orderId,
+          ...impactUpdate,
         })
         .eq("booking_id", bookingId);
 
@@ -302,11 +324,24 @@ export async function cancelPendingBooking(orderId: string): Promise<{ success: 
       p_seats: booking.selected_seats as string[],
     });
 
+    if (booking.impact_showkey && booking.impact_class_id && booking.impact_theater_id) {
+      const st = booking.showtime as { show_date?: string; show_time?: string } | null;
+      await releaseSeatsAtImpact({
+        showkey: booking.impact_showkey,
+        classId: booking.impact_class_id,
+        showDate: st?.show_date,
+        showTime: st?.show_time,
+        seats: (booking.selected_seats as string[]) || [],
+        theaterId: booking.impact_theater_id,
+      });
+    }
+
     await supabase
       .from("bookings")
       .update({
         payment_status: "failed",
         booking_status: "cancelled",
+        ...(booking.impact_blocked_id ? { impact_sync_status: "released" } : {}),
       })
       .eq("booking_id", bookingId);
   }
