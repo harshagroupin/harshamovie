@@ -527,7 +527,11 @@ async function fetchImpactShowsAndRates(daysAhead: number, targetTheaterId: stri
         if (targetTheaterId && show.TheaterID && show.TheaterID !== targetTheaterId) continue;
         collected.push({
           show,
-          rates: dayRates.filter((r) => r.Showkey === show.Showkey),
+          rates: dayRates.filter(
+            (r) =>
+              r.Showkey === show.Showkey &&
+              (!r.TheaterID || !show.TheaterID || r.TheaterID === show.TheaterID)
+          ),
           quotas: dayQuotas.filter((q) => q.Showkey === show.Showkey),
         });
       }
@@ -545,7 +549,11 @@ async function fetchImpactShowsAndRates(daysAhead: number, targetTheaterId: stri
       if (targetTheaterId && show.TheaterID && show.TheaterID !== targetTheaterId) continue;
       collected.push({
         show,
-        rates: fallbackRates.filter((r) => r.Showkey === show.Showkey),
+        rates: fallbackRates.filter(
+          (r) =>
+            r.Showkey === show.Showkey &&
+            (!r.TheaterID || !show.TheaterID || r.TheaterID === show.TheaterID)
+        ),
         quotas: [],
       });
     }
@@ -615,7 +623,8 @@ export async function previewImpactCatalog(daysAhead = 7): Promise<{
     supabase.from("movies").select("slug, impact_movie_id"),
   ]);
 
-  const targetTheaterId = cfg.theaterId || theaters[0]?.TheaterID || "";
+  const targetTheaterId =
+    cfg.theaterId || cfg.exhibitorAccountId || theaters[0]?.TheaterID || "";
   const screenNameMap = new Map<number, string>();
   screens.forEach((s) => screenNameMap.set(s.ScreenID, s.ScreenName || `Audi ${s.ScreenID}`));
 
@@ -750,7 +759,8 @@ export async function syncImpactCatalogToSupabase(
     shouldSyncLayouts ? getBlankScreenLayout(undefined, true).catch(() => []) : Promise.resolve([]),
   ]);
 
-  const targetTheaterId = cfg.theaterId || theaters[0]?.TheaterID || "";
+  const targetTheaterId =
+    cfg.theaterId || cfg.exhibitorAccountId || theaters[0]?.TheaterID || "";
 
   const screenNameMap = new Map<number, string>();
   screens.forEach((s) => {
@@ -936,31 +946,44 @@ export async function syncImpactCatalogToSupabase(
       }
     }
 
-    const { error: stErr } = await supabase.from("showtimes").upsert(
-      {
-        movie_id: dbMovieId,
-        screen_name: screenName,
-        show_date: showDate,
-        show_time: showTime,
-        price: basePrice,
-        price_premium: pricePremium,
-        price_gold: priceGold,
-        price_recliner: priceRecliner,
-        total_seats: totalSeats,
-        seats_premium: seatsPremium,
-        seats_gold: seatsGold,
-        seats_recliner: seatsRecliner,
-        impact_showkey: show.Showkey,
-        impact_screen_id: show.ScreenID,
-        impact_theater_id: show.TheaterID || targetTheaterId,
-        impact_show_type: show.ShowType || "",
-        impact_rates: formattedRates,
-        impact_web_quota: Object.keys(webQuotaMap).length > 0 ? webQuotaMap : null,
-      },
-      { onConflict: "impact_theater_id,impact_showkey" }
-    );
+    const showTheaterId = show.TheaterID || targetTheaterId;
+    const showPayload = {
+      movie_id: dbMovieId,
+      screen_name: screenName,
+      show_date: showDate,
+      show_time: showTime,
+      price: basePrice,
+      price_premium: pricePremium,
+      price_gold: priceGold,
+      price_recliner: priceRecliner,
+      total_seats: totalSeats,
+      seats_premium: seatsPremium,
+      seats_gold: seatsGold,
+      seats_recliner: seatsRecliner,
+      impact_showkey: show.Showkey,
+      impact_screen_id: show.ScreenID,
+      impact_theater_id: showTheaterId,
+      impact_show_type: show.ShowType || "",
+      impact_rates: formattedRates,
+      impact_web_quota: Object.keys(webQuotaMap).length > 0 ? webQuotaMap : null,
+    };
 
-    if (!stErr) showtimesSynced++;
+    const { data: existingShow } = await supabase
+      .from("showtimes")
+      .select("id")
+      .eq("impact_theater_id", showTheaterId)
+      .eq("impact_showkey", show.Showkey)
+      .maybeSingle();
+
+    const { error: stErr } = existingShow
+      ? await supabase.from("showtimes").update(showPayload).eq("id", existingShow.id)
+      : await supabase.from("showtimes").insert(showPayload);
+
+    if (stErr) {
+      console.warn(`[Impact Sync] Showtime ${show.Showkey} upsert failed:`, stErr.message);
+    } else {
+      showtimesSynced++;
+    }
   }
 
   // 6. Immediately notify search engines (IndexNow + Next.js sitemap/llms.txt revalidation)

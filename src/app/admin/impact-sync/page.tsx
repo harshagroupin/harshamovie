@@ -27,7 +27,15 @@ interface ConfigStatus {
   onlineConfigured: boolean;
   userIdSet: boolean;
   passwordSet: boolean;
+  accountIdSet?: boolean;
+  exhibitorAccountIdSet?: boolean;
+  theaterIdSet?: boolean;
   userIdValue?: string;
+  accountIdValue?: string;
+  exhibitorAccountIdValue?: string;
+  theaterIdValue?: string;
+  offlineUrl?: string;
+  onlineUrl?: string;
   currentSiteMovies: Array<{
     id: string;
     title: string;
@@ -89,6 +97,10 @@ export default function AdminImpactSyncPage() {
   const [daysAhead, setDaysAhead] = useState(7);
   const [userIdInput, setUserIdInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
+  const [accountIdInput, setAccountIdInput] = useState("");
+  const [exhibitorAccountIdInput, setExhibitorAccountIdInput] = useState("");
+  const [offlineUrlInput, setOfflineUrlInput] = useState("");
+  const [onlineUrlInput, setOnlineUrlInput] = useState("");
   const [savingCredentials, setSavingCredentials] = useState(false);
 
   const [previewMovies, setPreviewMovies] = useState<PreviewMovie[]>([]);
@@ -108,6 +120,12 @@ export default function AdminImpactSyncPage() {
       if (res.ok) {
         setStatus(data);
         if (data.userIdValue) setUserIdInput(data.userIdValue);
+        if (data.accountIdValue) setAccountIdInput(data.accountIdValue);
+        if (data.exhibitorAccountIdValue || data.theaterIdValue) {
+          setExhibitorAccountIdInput(data.theaterIdValue || data.exhibitorAccountIdValue);
+        }
+        if (data.offlineUrl) setOfflineUrlInput(data.offlineUrl);
+        if (data.onlineUrl) setOnlineUrlInput(data.onlineUrl);
       }
     } catch {
       toast.error("Failed to check Impact API status");
@@ -130,6 +148,11 @@ export default function AdminImpactSyncPage() {
           action: "save_credentials",
           userId: userIdInput.trim(),
           password: passwordInput.trim(),
+          accountId: accountIdInput.trim() || passwordInput.trim(),
+          exhibitorAccountId: exhibitorAccountIdInput.trim(),
+          theaterId: exhibitorAccountIdInput.trim(),
+          offlineUrl: offlineUrlInput.trim(),
+          onlineUrl: onlineUrlInput.trim(),
         }),
       });
       const data = await res.json();
@@ -310,11 +333,12 @@ export default function AdminImpactSyncPage() {
               <div className="py-6 text-center text-sm text-[#6B7280]">Checking configuration…</div>
             ) : status ? (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                   {[
                     { label: "IMPACT_USER_ID", ok: status.userIdSet },
-                    { label: "IMPACT_PASSWORD", ok: status.passwordSet },
-                    { label: "Impact POS Connection Ready", ok: status.configured },
+                    { label: "IMPACT_ACCOUNT_ID", ok: Boolean(status.accountIdSet) },
+                    { label: "EXHIBITOR / THEATER ID", ok: Boolean(status.exhibitorAccountIdSet || status.theaterIdSet) },
+                    { label: "Impact POS Ready", ok: status.configured && status.passwordSet },
                   ].map((item) => (
                     <div
                       key={item.label}
@@ -333,16 +357,16 @@ export default function AdminImpactSyncPage() {
                 {/* Direct Credentials Input Form */}
                 <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
                   <div className="text-xs font-semibold text-[#1E293B]">
-                    {status.configured ? "Impact क्रेडेंशियल्स अपडेट करें:" : "अपनी Impact User ID और Password डालें:"}
+                    {status.configured ? "Impact क्रेडेंशियल्स अपडेट करें:" : "अपनी Impact IDs और Password डालें:"}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
-                        Impact User ID
+                        Impact User ID (Token Auth)
                       </label>
                       <input
                         type="text"
-                        placeholder="अपनी User ID डालें"
+                        placeholder="e.g. filmyticket"
                         value={userIdInput}
                         onChange={(e) => setUserIdInput(e.target.value)}
                         className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
@@ -360,10 +384,58 @@ export default function AdminImpactSyncPage() {
                         className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
                       />
                     </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
+                        Account ID (Data Sync)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. 132100770184"
+                        value={accountIdInput}
+                        onChange={(e) => setAccountIdInput(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
+                        Exhibitor / Theater ID (Cinema)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. 042100510475"
+                        value={exhibitorAccountIdInput}
+                        onChange={(e) => setExhibitorAccountIdInput(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
+                        Offline Service URL
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="http://.../service.svc"
+                        value={offlineUrlInput}
+                        onChange={(e) => setOfflineUrlInput(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
+                        Online Service URL
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="http://.../Service.svc"
+                        value={onlineUrlInput}
+                        onChange={(e) => setOnlineUrlInput(e.target.value)}
+                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
+                      />
+                    </div>
                   </div>
                   <div className="flex items-center justify-between pt-1">
                     <span className="text-xs text-[#64748B]">
-                      (बाकी किसी Account ID या Theater ID की ज़रूरत नहीं है)
+                      User ID token ke liye, Account ID data ke liye, aur Exhibitor ID theatre ke liye use hoti hai.
                     </span>
                     <Button
                       onClick={handleSaveCredentials}

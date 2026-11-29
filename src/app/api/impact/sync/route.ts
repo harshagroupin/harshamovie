@@ -2,11 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyAdmin, createAdminClient } from "@/lib/supabase/admin";
 import {
   authenticateImpact,
+  clearCachedImpactToken,
+  getExhibitorTheatreShowDetails,
   getImpactConfig,
+  getShowWiseBlockedSeats,
   getTheaterDetails,
   getTheaterScreenDetails,
 } from "@/lib/impact/soap-client";
 import {
+  buildImpactShowDateTime,
   previewImpactCatalog,
   syncImpactCatalogToSupabase,
 } from "@/lib/impact/service";
@@ -40,7 +44,15 @@ export async function GET() {
       onlineConfigured: cfg.isOnlineConfigured,
       userIdSet: Boolean(cfg.userId),
       passwordSet: Boolean(cfg.password),
+      accountIdSet: Boolean(cfg.accountId),
+      exhibitorAccountIdSet: Boolean(cfg.exhibitorAccountId),
+      theaterIdSet: Boolean(cfg.theaterId),
       userIdValue: cfg.userId || "",
+      accountIdValue: cfg.accountId || "",
+      exhibitorAccountIdValue: cfg.exhibitorAccountId || "",
+      theaterIdValue: cfg.theaterId || "",
+      offlineUrl: cfg.offlineUrl,
+      onlineUrl: cfg.onlineUrl,
       currentSiteMovies: moviesRes.data || [],
       currentSiteShowtimesCount: showtimesRes.data?.length || 0,
     });
@@ -61,6 +73,11 @@ export async function POST(request: NextRequest) {
       syncLayouts?: boolean;
       userId?: string;
       password?: string;
+      accountId?: string;
+      exhibitorAccountId?: string;
+      theaterId?: string;
+      offlineUrl?: string;
+      onlineUrl?: string;
     };
 
     const action = body.action || "sync";
@@ -70,6 +87,11 @@ export async function POST(request: NextRequest) {
     if (action === "save_credentials") {
       const userId = (body.userId || "").trim();
       const password = (body.password || "").trim();
+      const accountId = (body.accountId || password).trim();
+      const exhibitorAccountId = (body.exhibitorAccountId || body.theaterId || "").trim();
+      const theaterId = (body.theaterId || exhibitorAccountId).trim();
+      const offlineUrl = (body.offlineUrl || "").trim();
+      const onlineUrl = (body.onlineUrl || "").trim();
 
       if (!userId || !password) {
         return NextResponse.json(
@@ -86,26 +108,27 @@ export async function POST(request: NextRequest) {
         content = "";
       }
 
-      if (/^IMPACT_USER_ID=/m.test(content)) {
-        content = content.replace(/^IMPACT_USER_ID=.*/m, `IMPACT_USER_ID=${userId}`);
-      } else {
-        content += `\nIMPACT_USER_ID=${userId}`;
-      }
+      const setEnvKey = (key: string, val: string) => {
+        if (!val) return;
+        const regex = new RegExp(`^${key}=.*`, "m");
+        if (regex.test(content)) {
+          content = content.replace(regex, `${key}=${val}`);
+        } else {
+          content += `\n${key}=${val}`;
+        }
+        process.env[key] = val;
+      };
 
-      if (/^IMPACT_PASSWORD=/m.test(content)) {
-        content = content.replace(/^IMPACT_PASSWORD=.*/m, `IMPACT_PASSWORD=${password}`);
-      } else {
-        content += `\nIMPACT_PASSWORD=${password}`;
-      }
-
-      // Ensure no leftover account/theater IDs
-      content = content.replace(/^IMPACT_ACCOUNT_ID=.*\r?\n?/m, "");
-      content = content.replace(/^IMPACT_EXHIBITOR_ACCOUNT_ID=.*\r?\n?/m, "");
-      content = content.replace(/^IMPACT_THEATER_ID=.*\r?\n?/m, "");
+      setEnvKey("IMPACT_USER_ID", userId);
+      setEnvKey("IMPACT_PASSWORD", password);
+      setEnvKey("IMPACT_ACCOUNT_ID", accountId);
+      if (exhibitorAccountId) setEnvKey("IMPACT_EXHIBITOR_ACCOUNT_ID", exhibitorAccountId);
+      if (theaterId) setEnvKey("IMPACT_THEATER_ID", theaterId);
+      if (offlineUrl) setEnvKey("IMPACT_OFFLINE_URL", offlineUrl);
+      if (onlineUrl) setEnvKey("IMPACT_ONLINE_URL", onlineUrl);
 
       await fs.writeFile(envPath, content, "utf-8");
-      process.env.IMPACT_USER_ID = userId;
-      process.env.IMPACT_PASSWORD = password;
+      clearCachedImpactToken();
 
       // Test auth right away
       let authResult: { statusId: number; statusMessage: string; tokenReceived: boolean } | null = null;
@@ -122,7 +145,7 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: "Impact User ID और Password सुरक्षित सेव हो गए!",
+        message: "Impact Credentials सुरक्षित सेव हो गए!",
         auth: authResult,
       });
     }
@@ -131,6 +154,11 @@ export async function POST(request: NextRequest) {
       const cfg = getImpactConfig();
       const results: Record<string, unknown> = {
         onlineConfigured: cfg.isOnlineConfigured,
+        accountId: cfg.accountId,
+        exhibitorAccountId: cfg.exhibitorAccountId,
+        theaterId: cfg.theaterId || cfg.exhibitorAccountId,
+        offlineUrl: cfg.offlineUrl,
+        onlineUrl: cfg.onlineUrl,
       };
 
       if (cfg.isOnlineConfigured) {
@@ -142,14 +170,35 @@ export async function POST(request: NextRequest) {
         };
 
         try {
-          const [theaters, screens] = await Promise.all([
+          const todayIso = `${new Date().toISOString().split("T")[0]}T00:00:00`;
+          const targetTheater = cfg.theaterId || cfg.exhibitorAccountId;
+          const [theaters, screens, todayShows] = await Promise.all([
             getTheaterDetails(),
             getTheaterScreenDetails(),
+            getExhibitorTheatreShowDetails(todayIso).catch(() => []),
           ]);
           results.theaters = theaters;
-          results.screens = screens;
-        } catch {
-          // Non-fatal if offline endpoints require further authorization
+          results.screens = targetTheater
+            ? screens.filter((s) => !s.TheaterID || s.TheaterID === targetTheater)
+            : screens;
+          results.todayShowsCount = todayShows.length;
+          results.todayShowsSample = todayShows.slice(0, 3);
+
+          if (todayShows[0]) {
+            const firstShow = todayShows[0];
+            const timePart = firstShow.ShowStartTime.match(/\d{2}:\d{2}:\d{2}/)?.[0] || "12:00:00";
+            const datePart = firstShow.ShowDate.split("T")[0];
+            const blocked = await getShowWiseBlockedSeats({
+              showkey: firstShow.Showkey,
+              showTimeIso: buildImpactShowDateTime(datePart, timePart),
+              theaterId: firstShow.TheaterID || targetTheater,
+            }).catch(() => []);
+            results.sampleBlockedSeatsCount = blocked.length;
+            results.sampleBlockedSeats = blocked.slice(0, 5);
+          }
+        } catch (diagErr) {
+          results.diagnosticsWarning =
+            diagErr instanceof Error ? diagErr.message : "Offline check failed";
         }
       }
 

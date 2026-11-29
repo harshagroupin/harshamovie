@@ -32,7 +32,7 @@ const DEFAULT_OFFLINE_URL =
 const DEFAULT_ONLINE_URL =
   "http://cloudtestticketduniyawebservice.impactexchange.com/Service.svc";
 
-const SOAP_TIMEOUT_MS = 18_000;
+const SOAP_TIMEOUT_MS = 25_000;
 
 const xmlParser = new XMLParser({
   ignoreAttributes: true,
@@ -50,11 +50,13 @@ export function getImpactConfig() {
   const onlineUrl = cleanEnv(process.env.IMPACT_ONLINE_URL) || DEFAULT_ONLINE_URL;
   const userId = cleanEnv(process.env.IMPACT_USER_ID);
   const password = cleanEnv(process.env.IMPACT_PASSWORD);
-  // AccountID and ExhibitorAccountID fallback to UserID when not explicitly provided
-  const accountId = cleanEnv(process.env.IMPACT_ACCOUNT_ID) || userId;
+  // AccountID is used by Offline data calls (often matches Password/Account code); Theater/Exhibitor ID scopes shows & rates
+  const accountId = cleanEnv(process.env.IMPACT_ACCOUNT_ID) || password || userId;
+  const theaterId =
+    cleanEnv(process.env.IMPACT_THEATER_ID) ||
+    cleanEnv(process.env.IMPACT_EXHIBITOR_ACCOUNT_ID);
   const exhibitorAccountId =
-    cleanEnv(process.env.IMPACT_EXHIBITOR_ACCOUNT_ID) || accountId || userId;
-  const theaterId = cleanEnv(process.env.IMPACT_THEATER_ID);
+    cleanEnv(process.env.IMPACT_EXHIBITOR_ACCOUNT_ID) || theaterId || accountId;
 
   const isConfigured = Boolean(userId && password);
 
@@ -198,6 +200,13 @@ async function callSoapOperation(params: {
     if (!opResponse) return null;
 
     return opResponse[resultKey] ?? opResponse;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(
+        `Impact ${operation} timed out after ${SOAP_TIMEOUT_MS / 1000}s — cinema POS may be offline or unreachable.`
+      );
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }
@@ -458,7 +467,7 @@ export async function getMovieDetails(movieId: number): Promise<ImpactMovie | nu
   if (!row || !row.MovieName) return null;
 
   return {
-    MovieID: toInt(row.MovieID, movieId),
+    MovieID: toInt(row.MovieID ?? row.MovieId, movieId),
     MovieName: toStr(row.MovieName),
     Starcast: toStr(row.Starcast),
     Director: toStr(row.Director),
@@ -646,13 +655,17 @@ export async function getShowWiseBlockedSeats(params: {
     });
 
     const list = unwrapWcfList(raw);
-    const firstStatus = list[0]?.GetResponseStatus as Record<string, unknown> | undefined;
+    const firstStatus = (list[0]?.getResponseStatus ?? list[0]?.GetResponseStatus) as
+      | Record<string, unknown>
+      | undefined;
     const statusId = firstStatus ? toInt(firstStatus.StatusID) : undefined;
 
     const seats: ImpactBlockedSeat[] = list
       .filter((r) => toStr(r.Seat_Alpha) && toInt(r.Seat_Number, -1) >= 0)
       .map((r) => {
-        const rs = r.GetResponseStatus as Record<string, unknown> | undefined;
+        const rs = (r.getResponseStatus ?? r.GetResponseStatus) as
+          | Record<string, unknown>
+          | undefined;
         return {
           Showkey: toInt(r.Showkey, params.showkey),
           ClassID: toInt(r.ClassID),
@@ -694,7 +707,9 @@ export async function getBlockedSeatsForLayout(params: {
     });
 
     const list = unwrapWcfList(raw);
-    const firstStatus = list[0]?.GetResponseStatus as Record<string, unknown> | undefined;
+    const firstStatus = (list[0]?.getResponseStatus ?? list[0]?.GetResponseStatus) as
+      | Record<string, unknown>
+      | undefined;
     const statusId = firstStatus ? toInt(firstStatus.StatusID) : undefined;
 
     const seats: ImpactBlockedSeat[] = list
