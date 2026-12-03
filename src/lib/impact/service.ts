@@ -544,22 +544,29 @@ async function fetchImpactShowsAndRates(daysAhead: number, targetTheaterId: stri
     quotas: Awaited<ReturnType<typeof getTheaterShowWebQuota>>;
   }> = [];
 
+  let anyShowQuerySucceeded = false;
+  let firstShowError: unknown = null;
+
   const BATCH_SIZE = 4;
   for (let i = 0; i < dateTargets.length; i += BATCH_SIZE) {
     const batch = dateTargets.slice(i, i + BATCH_SIZE);
     const batchResults = await Promise.all(
       batch.map(async ({ dateStr, dateIso }) => {
-        try {
-          const [dayShows, dayRates, dayQuotas] = await Promise.all([
-            getExhibitorTheatreShowDetails(dateIso).catch(() => []),
-            getExhibitorShowRatesDetails(dateIso).catch(() => []),
-            getTheaterShowWebQuota(dateIso).catch(() => []),
-          ]);
-          return { dayShows, dayRates, dayQuotas };
-        } catch (err) {
-          console.warn(`[Impact] Failed date ${dateStr}:`, err);
-          return { dayShows: [], dayRates: [], dayQuotas: [] };
-        }
+        const [dayShows, dayRates, dayQuotas] = await Promise.all([
+          getExhibitorTheatreShowDetails(dateIso)
+            .then((res) => {
+              anyShowQuerySucceeded = true;
+              return res;
+            })
+            .catch((err) => {
+              if (!firstShowError) firstShowError = err;
+              console.warn(`[Impact] GetExhibitorTheaterShowDetails failed for ${dateStr}:`, err);
+              return [];
+            }),
+          getExhibitorShowRatesDetails(dateIso).catch(() => []),
+          getTheaterShowWebQuota(dateIso).catch(() => []),
+        ]);
+        return { dayShows, dayRates, dayQuotas };
       })
     );
 
@@ -581,7 +588,15 @@ async function fetchImpactShowsAndRates(daysAhead: number, targetTheaterId: stri
 
   if (collected.length === 0) {
     const [fallbackShows, fallbackRates] = await Promise.all([
-      getTheaterShowDetails().catch(() => []),
+      getTheaterShowDetails()
+        .then((res) => {
+          anyShowQuerySucceeded = true;
+          return res;
+        })
+        .catch((err) => {
+          if (!firstShowError) firstShowError = err;
+          return [];
+        }),
       getShowRatesDetails().catch(() => []),
     ]);
     for (const show of fallbackShows) {
@@ -596,6 +611,12 @@ async function fetchImpactShowsAndRates(daysAhead: number, targetTheaterId: stri
         quotas: [],
       });
     }
+  }
+
+  if (collected.length === 0 && !anyShowQuerySucceeded && firstShowError) {
+    throw firstShowError instanceof Error
+      ? firstShowError
+      : new Error("Failed to connect to Impact POS web service.");
   }
 
   return collected;

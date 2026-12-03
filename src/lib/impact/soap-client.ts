@@ -203,8 +203,16 @@ async function callSoapOperation(params: {
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(
-        `Impact ${operation} timed out after ${SOAP_TIMEOUT_MS / 1000}s — cinema POS may be offline or unreachable.`
+        `Impact ${operation} timed out after ${SOAP_TIMEOUT_MS / 1000}s (${url}) — cinema POS may be offline or unreachable.`
       );
+    }
+    if (err instanceof Error) {
+      const cause = (err as Error & { cause?: { code?: string; message?: string } }).cause;
+      if (cause && (cause.code || cause.message)) {
+        throw new Error(
+          `Impact ${operation} connection failed (${url}): ${cause.code || cause.message}`
+        );
+      }
     }
     throw err;
   } finally {
