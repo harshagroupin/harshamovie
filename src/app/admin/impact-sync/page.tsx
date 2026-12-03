@@ -95,14 +95,6 @@ export default function AdminImpactSyncPage() {
   const [fetchingPreview, setFetchingPreview] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [daysAhead, setDaysAhead] = useState(7);
-  const [userIdInput, setUserIdInput] = useState("");
-  const [passwordInput, setPasswordInput] = useState("");
-  const [accountIdInput, setAccountIdInput] = useState("");
-  const [exhibitorAccountIdInput, setExhibitorAccountIdInput] = useState("");
-  const [offlineUrlInput, setOfflineUrlInput] = useState("");
-  const [onlineUrlInput, setOnlineUrlInput] = useState("");
-  const [savingCredentials, setSavingCredentials] = useState(false);
-
   const [previewMovies, setPreviewMovies] = useState<PreviewMovie[]>([]);
   const [layoutsCount, setLayoutsCount] = useState(0);
   const [selectedMovieIds, setSelectedMovieIds] = useState<number[]>([]);
@@ -119,53 +111,13 @@ export default function AdminImpactSyncPage() {
       const data = await res.json();
       if (res.ok) {
         setStatus(data);
-        if (data.userIdValue) setUserIdInput(data.userIdValue);
-        if (data.accountIdValue) setAccountIdInput(data.accountIdValue);
-        if (data.exhibitorAccountIdValue || data.theaterIdValue) {
-          setExhibitorAccountIdInput(data.theaterIdValue || data.exhibitorAccountIdValue);
-        }
-        if (data.offlineUrl) setOfflineUrlInput(data.offlineUrl);
-        if (data.onlineUrl) setOnlineUrlInput(data.onlineUrl);
+      } else {
+        toast.error(data.error || "Failed to check Impact API status");
       }
     } catch {
       toast.error("Failed to check Impact API status");
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleSaveCredentials = async () => {
-    if (!userIdInput.trim() || !passwordInput.trim()) {
-      toast.error("कृपया User ID और Password दोनों डालें");
-      return;
-    }
-    setSavingCredentials(true);
-    try {
-      const res = await fetch("/api/impact/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "save_credentials",
-          userId: userIdInput.trim(),
-          password: passwordInput.trim(),
-          accountId: accountIdInput.trim() || passwordInput.trim(),
-          exhibitorAccountId: exhibitorAccountIdInput.trim(),
-          theaterId: exhibitorAccountIdInput.trim(),
-          offlineUrl: offlineUrlInput.trim(),
-          onlineUrl: onlineUrlInput.trim(),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to save credentials");
-      toast.success(data.message || "Impact credentials saved!");
-      await loadStatus();
-      if (data.auth?.tokenReceived) {
-        toast.success("Impact API Authenticated Successfully!");
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save credentials");
-    } finally {
-      setSavingCredentials(false);
     }
   };
 
@@ -354,103 +306,80 @@ export default function AdminImpactSyncPage() {
                   ))}
                 </div>
 
-                {/* Direct Credentials Input Form */}
+                {/* Hosting Environment Variables Overview */}
                 <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
-                  <div className="text-xs font-semibold text-[#1E293B]">
-                    {status.configured ? "Impact क्रेडेंशियल्स अपडेट करें:" : "अपनी Impact IDs और Password डालें:"}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
-                        Impact User ID (Token Auth)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. filmyticket"
-                        value={userIdInput}
-                        onChange={(e) => setUserIdInput(e.target.value)}
-                        className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
-                      />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-[#1E293B]">
+                      Loaded from Hosting Platform Environment Variables
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
-                        Impact Password
-                      </label>
-                      <input
-                        type="password"
-                        placeholder="अपना Password डालें"
-                        value={passwordInput}
-                        onChange={(e) => setPasswordInput(e.target.value)}
-                        className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
-                        Account ID (Data Sync)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. 132100770184"
-                        value={accountIdInput}
-                        onChange={(e) => setAccountIdInput(e.target.value)}
-                        className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
-                        Exhibitor / Theater ID (Cinema)
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. 042100510475"
-                        value={exhibitorAccountIdInput}
-                        onChange={(e) => setExhibitorAccountIdInput(e.target.value)}
-                        className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
-                        Offline Service URL
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="http://.../service.svc"
-                        value={offlineUrlInput}
-                        onChange={(e) => setOfflineUrlInput(e.target.value)}
-                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
-                        Online Service URL
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="http://.../Service.svc"
-                        value={onlineUrlInput}
-                        onChange={(e) => setOnlineUrlInput(e.target.value)}
-                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#CBD5E1] rounded-xl outline-none focus:border-[#0B70D5] text-[#0F172A]"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-xs text-[#64748B]">
-                      User ID token ke liye, Account ID data ke liye, aur Exhibitor ID theatre ke liye use hoti hai.
-                    </span>
                     <Button
-                      onClick={handleSaveCredentials}
-                      disabled={savingCredentials || !userIdInput.trim() || !passwordInput.trim()}
-                      className="bg-[#0B70D5] hover:bg-[#095EB5] text-white font-bold rounded-xl text-xs px-4 py-2 h-auto"
+                      variant="outline"
+                      onClick={loadStatus}
+                      disabled={loading}
+                      className="rounded-xl text-xs font-bold h-8 px-3 gap-1.5"
                     >
-                      {savingCredentials && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />}
-                      Save &amp; Connect
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Refresh Status
                     </Button>
                   </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E2E8F0]">
+                      <div className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider">
+                        IMPACT_USER_ID
+                      </div>
+                      <div className="font-mono font-semibold text-[#0F172A] mt-0.5 truncate">
+                        {status.userIdValue || "Not configured"}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E2E8F0]">
+                      <div className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider">
+                        IMPACT_PASSWORD
+                      </div>
+                      <div className="font-mono font-semibold text-[#0F172A] mt-0.5">
+                        {status.passwordSet ? "•••••••• (Configured)" : "Not configured"}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E2E8F0]">
+                      <div className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider">
+                        IMPACT_ACCOUNT_ID
+                      </div>
+                      <div className="font-mono font-semibold text-[#0F172A] mt-0.5 truncate">
+                        {status.accountIdValue || "Not configured"}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E2E8F0]">
+                      <div className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider">
+                        IMPACT_THEATER_ID / EXHIBITOR_ACCOUNT_ID
+                      </div>
+                      <div className="font-mono font-semibold text-[#0F172A] mt-0.5 truncate">
+                        {status.theaterIdValue || status.exhibitorAccountIdValue || "Not configured"}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E2E8F0]">
+                      <div className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider">
+                        IMPACT_OFFLINE_URL
+                      </div>
+                      <div className="font-mono text-[11px] text-[#0F172A] mt-0.5 truncate">
+                        {status.offlineUrl || "Not configured"}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#E2E8F0]">
+                      <div className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider">
+                        IMPACT_ONLINE_URL
+                      </div>
+                      <div className="font-mono text-[11px] text-[#0F172A] mt-0.5 truncate">
+                        {status.onlineUrl || "Not configured"}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-xs text-[#64748B]">
+                    Credentials are read from server environment variables configured in your hosting platform (never written to <code className="font-mono">.env.local</code> at runtime).
+                  </p>
                 </div>
 
                 {!status.configured && (
                   <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#F59E0B]/30 text-xs text-[#92400E] leading-relaxed">
-                    <strong>नोट:</strong> बस अपनी Impact <strong>User ID</strong> और <strong>Password</strong> ऊपर डालकर <strong>&ldquo;Save &amp; Connect&rdquo;</strong> दबाएँ। कनेक्ट होते ही ऊपर <strong>&ldquo;Fetch Movies from Impact&rdquo;</strong> बटन चालू हो जाएगा!
+                    <strong>Configuration Required:</strong> Set <code className="font-mono">IMPACT_USER_ID</code>, <code className="font-mono">IMPACT_PASSWORD</code>, <code className="font-mono">IMPACT_ACCOUNT_ID</code>, <code className="font-mono">IMPACT_EXHIBITOR_ACCOUNT_ID</code>, <code className="font-mono">IMPACT_THEATER_ID</code>, <code className="font-mono">IMPACT_OFFLINE_URL</code>, and <code className="font-mono">IMPACT_ONLINE_URL</code> in your hosting platform&apos;s Environment Variables and redeploy to enable <strong>Fetch Movies from Impact</strong>.
                   </div>
                 )}
 

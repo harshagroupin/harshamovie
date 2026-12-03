@@ -498,33 +498,74 @@ export async function cancelTicketAtImpact(params: {
   };
 }
 
+function matchesTheater(
+  itemTheaterId: string | undefined,
+  targetTheaterId: string
+): boolean {
+  return !targetTheaterId || !itemTheaterId || itemTheaterId === targetTheaterId;
+}
+
+function buildTheaterLookups(
+  screens: Awaited<ReturnType<typeof getTheaterScreenDetails>>,
+  classes: Awaited<ReturnType<typeof getTheaterClassDetails>>,
+  targetTheaterId: string
+) {
+  const screenNameMap = new Map<number, string>();
+  screens
+    .filter((s) => matchesTheater(s.TheaterID, targetTheaterId))
+    .forEach((s) => screenNameMap.set(s.ScreenID, s.ScreenName || `Audi ${s.ScreenID}`));
+
+  const classNameMap = new Map<number, string>();
+  classes
+    .filter((c) => matchesTheater(c.TheaterID, targetTheaterId))
+    .forEach((c) => classNameMap.set(c.ClassID, c.ClassName || `Class ${c.ClassID}`));
+
+  return { screenNameMap, classNameMap };
+}
+
 /**
  * Fetch running shows, rates, and web quotas from Impact Offline Service.
- * Falls back to single-AccountID GetTheaterShowDetails/GetShowRatesDetails if exhibitor calls return empty.
+ * Runs date queries in parallel batches to avoid serverless request timeouts,
+ * and falls back to single-AccountID GetTheaterShowDetails/GetShowRatesDetails if empty.
  */
 async function fetchImpactShowsAndRates(daysAhead: number, targetTheaterId: string) {
   const today = new Date();
+  const dateTargets: Array<{ dateStr: string; dateIso: string }> = [];
+  for (let d = 0; d < daysAhead; d++) {
+    const dt = new Date(today);
+    dt.setDate(today.getDate() + d);
+    const dateStr = dt.toISOString().split("T")[0];
+    dateTargets.push({ dateStr, dateIso: `${dateStr}T00:00:00` });
+  }
+
   const collected: Array<{
     show: Awaited<ReturnType<typeof getExhibitorTheatreShowDetails>>[number];
     rates: Awaited<ReturnType<typeof getExhibitorShowRatesDetails>>;
     quotas: Awaited<ReturnType<typeof getTheaterShowWebQuota>>;
   }> = [];
 
-  for (let d = 0; d < daysAhead; d++) {
-    const dt = new Date(today);
-    dt.setDate(today.getDate() + d);
-    const dateStr = dt.toISOString().split("T")[0];
-    const dateIso = `${dateStr}T00:00:00`;
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < dateTargets.length; i += BATCH_SIZE) {
+    const batch = dateTargets.slice(i, i + BATCH_SIZE);
+    const batchResults = await Promise.all(
+      batch.map(async ({ dateStr, dateIso }) => {
+        try {
+          const [dayShows, dayRates, dayQuotas] = await Promise.all([
+            getExhibitorTheatreShowDetails(dateIso).catch(() => []),
+            getExhibitorShowRatesDetails(dateIso).catch(() => []),
+            getTheaterShowWebQuota(dateIso).catch(() => []),
+          ]);
+          return { dayShows, dayRates, dayQuotas };
+        } catch (err) {
+          console.warn(`[Impact] Failed date ${dateStr}:`, err);
+          return { dayShows: [], dayRates: [], dayQuotas: [] };
+        }
+      })
+    );
 
-    try {
-      const [dayShows, dayRates, dayQuotas] = await Promise.all([
-        getExhibitorTheatreShowDetails(dateIso).catch(() => []),
-        getExhibitorShowRatesDetails(dateIso).catch(() => []),
-        getTheaterShowWebQuota(dateIso).catch(() => []),
-      ]);
-
+    for (const { dayShows, dayRates, dayQuotas } of batchResults) {
       for (const show of dayShows) {
-        if (targetTheaterId && show.TheaterID && show.TheaterID !== targetTheaterId) continue;
+        if (!matchesTheater(show.TheaterID, targetTheaterId)) continue;
         collected.push({
           show,
           rates: dayRates.filter(
@@ -535,8 +576,6 @@ async function fetchImpactShowsAndRates(daysAhead: number, targetTheaterId: stri
           quotas: dayQuotas.filter((q) => q.Showkey === show.Showkey),
         });
       }
-    } catch (err) {
-      console.warn(`[Impact] Failed date ${dateStr}:`, err);
     }
   }
 
@@ -546,7 +585,7 @@ async function fetchImpactShowsAndRates(daysAhead: number, targetTheaterId: stri
       getShowRatesDetails().catch(() => []),
     ]);
     for (const show of fallbackShows) {
-      if (targetTheaterId && show.TheaterID && show.TheaterID !== targetTheaterId) continue;
+      if (!matchesTheater(show.TheaterID, targetTheaterId)) continue;
       collected.push({
         show,
         rates: fallbackRates.filter(
@@ -598,7 +637,7 @@ export async function previewImpactCatalog(daysAhead = 7): Promise<{
   const cfg = getImpactConfig();
   if (!cfg.isFullyConfigured) {
     throw new Error(
-      "IMPACT_USER_ID or IMPACT_PASSWORD is not set in .env.local yet. Please configure them first."
+      "IMPACT_USER_ID or IMPACT_PASSWORD is not configured. Please set the Impact API environment variables in your hosting platform settings."
     );
   }
 
@@ -625,11 +664,14 @@ export async function previewImpactCatalog(daysAhead = 7): Promise<{
 
   const targetTheaterId =
     cfg.theaterId || cfg.exhibitorAccountId || theaters[0]?.TheaterID || "";
-  const screenNameMap = new Map<number, string>();
-  screens.forEach((s) => screenNameMap.set(s.ScreenID, s.ScreenName || `Audi ${s.ScreenID}`));
-
-  const classNameMap = new Map<number, string>();
-  classes.forEach((c) => classNameMap.set(c.ClassID, c.ClassName || `Class ${c.ClassID}`));
+  const { screenNameMap, classNameMap } = buildTheaterLookups(
+    screens,
+    classes,
+    targetTheaterId
+  );
+  const theaterLayoutsCount = blankLayouts.filter((bl) =>
+    matchesTheater(bl.TheaterID, targetTheaterId)
+  ).length;
 
   const existingIds = new Set<number>();
   const existingSlugs = new Set<string>();
@@ -678,13 +720,19 @@ export async function previewImpactCatalog(daysAhead = 7): Promise<{
     });
   }
 
-  const movies = [];
-  for (const [impactMovieId, shows] of showsByMovie.entries()) {
-    try {
-      const imp = await getMovieDetails(impactMovieId);
-      if (!imp || !imp.MovieName) continue;
-      const sl = slugify(imp.MovieName);
-      movies.push({
+  const movieEntries = Array.from(showsByMovie.entries());
+  const movieDetails = await Promise.all(
+    movieEntries.map(([impactMovieId]) =>
+      getMovieDetails(impactMovieId).catch(() => null)
+    )
+  );
+
+  const movies = movieEntries.flatMap(([impactMovieId, shows], idx) => {
+    const imp = movieDetails[idx];
+    if (!imp || !imp.MovieName) return [];
+    const sl = slugify(imp.MovieName);
+    return [
+      {
         impactMovieId,
         title: imp.MovieName,
         language: imp.Language || "Hindi",
@@ -696,17 +744,15 @@ export async function previewImpactCatalog(daysAhead = 7): Promise<{
         alreadyInDb: existingIds.has(impactMovieId) || existingSlugs.has(sl),
         showCount: shows.length,
         shows,
-      });
-    } catch {
-      // Skip unreadable movie
-    }
-  }
+      },
+    ];
+  });
 
   return {
-    theaters,
-    screens,
-    classes,
-    layoutsCount: blankLayouts.length,
+    theaters: theaters.filter((t) => matchesTheater(t.TheaterID, targetTheaterId)),
+    screens: screens.filter((s) => matchesTheater(s.TheaterID, targetTheaterId)),
+    classes: classes.filter((c) => matchesTheater(c.TheaterID, targetTheaterId)),
+    layoutsCount: theaterLayoutsCount,
     movies,
   };
 }
@@ -734,7 +780,7 @@ export async function syncImpactCatalogToSupabase(
   const cfg = getImpactConfig();
   if (!cfg.isFullyConfigured) {
     throw new Error(
-      "IMPACT_USER_ID or IMPACT_PASSWORD is not set. Add your Impact credentials to .env.local first."
+      "IMPACT_USER_ID or IMPACT_PASSWORD is not configured. Please set the Impact API environment variables in your hosting platform settings."
     );
   }
 
@@ -762,23 +808,26 @@ export async function syncImpactCatalogToSupabase(
   const targetTheaterId =
     cfg.theaterId || cfg.exhibitorAccountId || theaters[0]?.TheaterID || "";
 
-  const screenNameMap = new Map<number, string>();
-  screens.forEach((s) => {
-    screenNameMap.set(s.ScreenID, s.ScreenName || `Audi ${s.ScreenID}`);
-  });
-
-  const classNameMap = new Map<number, string>();
-  classes.forEach((c) => classNameMap.set(c.ClassID, c.ClassName || `Class ${c.ClassID}`));
+  const theaterScreens = screens.filter((s) => matchesTheater(s.TheaterID, targetTheaterId));
+  const theaterClasses = classes.filter((c) => matchesTheater(c.TheaterID, targetTheaterId));
+  const theaterScreenClasses = screenClasses.filter((sc) =>
+    matchesTheater(sc.TheaterID, targetTheaterId)
+  );
+  const { screenNameMap, classNameMap } = buildTheaterLookups(
+    theaterScreens,
+    theaterClasses,
+    targetTheaterId
+  );
 
   const capacityMap = new Map<string, number>();
-  screenClasses.forEach((sc) =>
+  theaterScreenClasses.forEach((sc) =>
     capacityMap.set(`${sc.ScreenID}:${sc.ClassID}`, sc.Capacity)
   );
 
   // 2. Upsert blank screen layouts into impact_screen_layouts
   let layoutsSynced = 0;
   for (const bl of blankLayouts) {
-    if (targetTheaterId && bl.TheaterID && bl.TheaterID !== targetTheaterId) continue;
+    if (!matchesTheater(bl.TheaterID, targetTheaterId)) continue;
 
     const { error } = await supabase.from("impact_screen_layouts").upsert(
       {
@@ -814,11 +863,17 @@ export async function syncImpactCatalogToSupabase(
   const newMovieSlugs: string[] = [];
   let moviesSynced = 0;
 
-  for (const impactMovieId of movieIdSet) {
-    try {
-      const impMovie = await getMovieDetails(impactMovieId);
-      if (!impMovie || !impMovie.MovieName) continue;
+  const uniqueMovieIds = Array.from(movieIdSet);
+  const movieDetailsList = await Promise.all(
+    uniqueMovieIds.map((id) => getMovieDetails(id).catch(() => null))
+  );
 
+  for (let i = 0; i < uniqueMovieIds.length; i++) {
+    const impactMovieId = uniqueMovieIds[i];
+    const impMovie = movieDetailsList[i];
+    if (!impMovie || !impMovie.MovieName) continue;
+
+    try {
       const baseSlug = slugify(impMovie.MovieName);
 
       // Check if movie already exists by impact_movie_id OR matching slug
@@ -830,7 +885,7 @@ export async function syncImpactCatalogToSupabase(
         .maybeSingle();
 
       if (existing) {
-        await supabase
+        const { error: updErr } = await supabase
           .from("movies")
           .update({
             impact_movie_id: impactMovieId,
@@ -843,8 +898,12 @@ export async function syncImpactCatalogToSupabase(
           })
           .eq("id", existing.id);
 
-        impactToDbMovieId.set(impactMovieId, existing.id);
-        moviesSynced++;
+        if (updErr) {
+          console.warn(`[Impact Sync] Movie ${impactMovieId} update failed:`, updErr.message);
+        } else {
+          impactToDbMovieId.set(impactMovieId, existing.id);
+          moviesSynced++;
+        }
       } else {
         const autoDesc = `${impMovie.MovieName} (${impMovie.Language || "Hindi"}, ${impMovie.MovieType || "2D"}) now showing at Harsh A Movie, Karnal.${
           impMovie.Starcast ? ` Starring ${impMovie.Starcast}.` : ""
@@ -878,10 +937,12 @@ export async function syncImpactCatalogToSupabase(
           impactToDbMovieId.set(impactMovieId, inserted.id);
           newMovieSlugs.push(inserted.slug);
           moviesSynced++;
+        } else if (insErr) {
+          console.warn(`[Impact Sync] Movie ${impactMovieId} insert failed:`, insErr.message);
         }
       }
     } catch (mErr) {
-      console.warn(`[Impact Sync] Movie ${impactMovieId} fetch failed:`, mErr);
+      console.warn(`[Impact Sync] Movie ${impactMovieId} sync failed:`, mErr);
     }
   }
 
@@ -928,7 +989,7 @@ export async function syncImpactCatalogToSupabase(
     let seatsPremium = 0;
     let seatsGold = 0;
     let seatsRecliner = 0;
-    for (const sc of screenClasses.filter((x) => x.ScreenID === show.ScreenID)) {
+    for (const sc of theaterScreenClasses.filter((x) => x.ScreenID === show.ScreenID)) {
       const tier = inferTierFromClassName(classNameMap.get(sc.ClassID) || "");
       if (tier === "recliner") seatsRecliner += sc.Capacity;
       else if (tier === "gold") seatsGold += sc.Capacity;
@@ -995,9 +1056,9 @@ export async function syncImpactCatalogToSupabase(
   ]);
 
   return {
-    theaters: theaters.length,
-    screens: screens.length,
-    classes: classes.length,
+    theaters: theaters.filter((t) => matchesTheater(t.TheaterID, targetTheaterId)).length,
+    screens: theaterScreens.length,
+    classes: theaterClasses.length,
     layoutsSynced,
     moviesSynced,
     showtimesSynced,

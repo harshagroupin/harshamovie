@@ -42,7 +42,7 @@ const xmlParser = new XMLParser({
 });
 
 function cleanEnv(val?: string): string {
-  return (val || "").replace(/^['"]|['"]$/g, "").trim();
+  return (val || "").trim().replace(/^['"]+|['"]+$/g, "").trim();
 }
 
 export function getImpactConfig() {

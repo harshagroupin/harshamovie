@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyAdmin, createAdminClient } from "@/lib/supabase/admin";
 import {
   authenticateImpact,
-  clearCachedImpactToken,
   getExhibitorTheatreShowDetails,
   getImpactConfig,
   getShowWiseBlockedSeats,
@@ -14,10 +13,9 @@ import {
   previewImpactCatalog,
   syncImpactCatalogToSupabase,
 } from "@/lib/impact/service";
-import fs from "fs/promises";
-import path from "path";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function GET() {
   try {
@@ -41,6 +39,7 @@ export async function GET() {
 
     return NextResponse.json({
       configured: cfg.isFullyConfigured,
+      offlineConfigured: cfg.isOfflineConfigured,
       onlineConfigured: cfg.isOnlineConfigured,
       userIdSet: Boolean(cfg.userId),
       passwordSet: Boolean(cfg.password),
@@ -58,7 +57,8 @@ export async function GET() {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Unauthorized";
-    return NextResponse.json({ error: msg }, { status: 401 });
+    const status = msg.toLowerCase().includes("unauthorized") ? 401 : 500;
+    return NextResponse.json({ error: msg }, { status });
   }
 }
 
@@ -71,83 +71,19 @@ export async function POST(request: NextRequest) {
       selectedMovieIds?: number[];
       selectedShowkeys?: number[];
       syncLayouts?: boolean;
-      userId?: string;
-      password?: string;
-      accountId?: string;
-      exhibitorAccountId?: string;
-      theaterId?: string;
-      offlineUrl?: string;
-      onlineUrl?: string;
     };
 
     const action = body.action || "sync";
     const daysAhead = Math.min(14, Math.max(1, Number(body.daysAhead) || 7));
 
-    // Save Impact credentials directly from Admin UI
     if (action === "save_credentials") {
-      const userId = (body.userId || "").trim();
-      const password = (body.password || "").trim();
-      const accountId = (body.accountId || password).trim();
-      const exhibitorAccountId = (body.exhibitorAccountId || body.theaterId || "").trim();
-      const theaterId = (body.theaterId || exhibitorAccountId).trim();
-      const offlineUrl = (body.offlineUrl || "").trim();
-      const onlineUrl = (body.onlineUrl || "").trim();
-
-      if (!userId || !password) {
-        return NextResponse.json(
-          { error: "User ID और Password दोनों ज़रूरी हैं" },
-          { status: 400 }
-        );
-      }
-
-      const envPath = path.join(process.cwd(), ".env.local");
-      let content = "";
-      try {
-        content = await fs.readFile(envPath, "utf-8");
-      } catch {
-        content = "";
-      }
-
-      const setEnvKey = (key: string, val: string) => {
-        if (!val) return;
-        const regex = new RegExp(`^${key}=.*`, "m");
-        if (regex.test(content)) {
-          content = content.replace(regex, `${key}=${val}`);
-        } else {
-          content += `\n${key}=${val}`;
-        }
-        process.env[key] = val;
-      };
-
-      setEnvKey("IMPACT_USER_ID", userId);
-      setEnvKey("IMPACT_PASSWORD", password);
-      setEnvKey("IMPACT_ACCOUNT_ID", accountId);
-      if (exhibitorAccountId) setEnvKey("IMPACT_EXHIBITOR_ACCOUNT_ID", exhibitorAccountId);
-      if (theaterId) setEnvKey("IMPACT_THEATER_ID", theaterId);
-      if (offlineUrl) setEnvKey("IMPACT_OFFLINE_URL", offlineUrl);
-      if (onlineUrl) setEnvKey("IMPACT_ONLINE_URL", onlineUrl);
-
-      await fs.writeFile(envPath, content, "utf-8");
-      clearCachedImpactToken();
-
-      // Test auth right away
-      let authResult: { statusId: number; statusMessage: string; tokenReceived: boolean } | null = null;
-      try {
-        const auth = await authenticateImpact();
-        authResult = {
-          statusId: auth.StatusID,
-          statusMessage: auth.StatusMessage,
-          tokenReceived: Boolean(auth.Token),
-        };
-      } catch (authErr) {
-        console.warn("[Impact Auth Test Error]", authErr);
-      }
-
-      return NextResponse.json({
-        success: true,
-        message: "Impact Credentials सुरक्षित सेव हो गए!",
-        auth: authResult,
-      });
+      return NextResponse.json(
+        {
+          error:
+            "Runtime updates to .env.local are disabled. Please configure Impact API environment variables in your hosting platform settings.",
+        },
+        { status: 400 }
+      );
     }
 
     if (action === "test") {

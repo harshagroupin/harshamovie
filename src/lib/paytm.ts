@@ -4,12 +4,6 @@
  */
 
 import PaytmChecksum from "paytmchecksum";
-import dotenv from "dotenv";
-
-// Ensure environment variables are loaded (fallback for local development/scripts)
-if (!process.env.PAYTM_MERCHANT_KEY) {
-  dotenv.config({ path: ".env.local" });
-}
 
 const BASE_URL = "https://secure.paytmpayments.com";
 
