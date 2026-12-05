@@ -45,9 +45,25 @@ function cleanEnv(val?: string): string {
   return (val || "").trim().replace(/^['"]+|['"]+$/g, "").trim();
 }
 
+function resolveProxyEndpoint(rawUrl: string): string {
+  const trimmed = rawUrl.replace(/\/+$/, "");
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.pathname || parsed.pathname === "/") {
+      parsed.pathname = "/soap";
+    }
+    return parsed.toString();
+  } catch {
+    return `${trimmed}/soap`;
+  }
+}
+
 export function getImpactConfig() {
   const offlineUrl = cleanEnv(process.env.IMPACT_OFFLINE_URL) || DEFAULT_OFFLINE_URL;
   const onlineUrl = cleanEnv(process.env.IMPACT_ONLINE_URL) || DEFAULT_ONLINE_URL;
+  const proxyUrl = cleanEnv(process.env.IMPACT_PROXY_URL);
+  const proxySecret = cleanEnv(process.env.IMPACT_PROXY_SECRET);
   const userId = cleanEnv(process.env.IMPACT_USER_ID);
   const password = cleanEnv(process.env.IMPACT_PASSWORD);
   // AccountID is used by Offline data calls (often matches Password/Account code); Theater/Exhibitor ID scopes shows & rates
@@ -63,6 +79,9 @@ export function getImpactConfig() {
   return {
     offlineUrl,
     onlineUrl,
+    proxyUrl,
+    proxySecret,
+    isProxyEnabled: Boolean(proxyUrl),
     accountId,
     exhibitorAccountId,
     theaterId,
@@ -155,20 +174,37 @@ async function callSoapOperation(params: {
   const { url, interfaceName, operation, payload } = params;
   const soapAction = `http://tempuri.org/${interfaceName}/${operation}`;
   const body = buildSoapEnvelope(operation, url, soapAction, payload);
+  const cfg = getImpactConfig();
+  const proxyEndpoint = resolveProxyEndpoint(cfg.proxyUrl);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), SOAP_TIMEOUT_MS);
 
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": `application/soap+xml; charset=utf-8; action="${soapAction}"`,
-      },
-      body,
-      cache: "no-store",
-      signal: controller.signal,
-    });
+    const response = proxyEndpoint
+      ? await fetch(proxyEndpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(cfg.proxySecret ? { "x-proxy-secret": cfg.proxySecret } : {}),
+          },
+          body: JSON.stringify({
+            targetUrl: url,
+            soapAction,
+            xml: body,
+          }),
+          cache: "no-store",
+          signal: controller.signal,
+        })
+      : await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": `application/soap+xml; charset=utf-8; action="${soapAction}"`,
+          },
+          body,
+          cache: "no-store",
+          signal: controller.signal,
+        });
 
     const text = await response.text();
 

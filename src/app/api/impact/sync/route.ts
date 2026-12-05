@@ -52,6 +52,8 @@ export async function GET() {
       theaterIdValue: cfg.theaterId || "",
       offlineUrl: cfg.offlineUrl,
       onlineUrl: cfg.onlineUrl,
+      proxyEnabled: cfg.isProxyEnabled,
+      proxyUrl: cfg.proxyUrl,
       currentSiteMovies: moviesRes.data || [],
       currentSiteShowtimesCount: showtimesRes.data?.length || 0,
     });
@@ -95,6 +97,7 @@ export async function POST(request: NextRequest) {
         theaterId: cfg.theaterId || cfg.exhibitorAccountId,
         offlineUrl: cfg.offlineUrl,
         onlineUrl: cfg.onlineUrl,
+        proxyEnabled: cfg.isProxyEnabled,
       };
 
       if (cfg.isOnlineConfigured) {
