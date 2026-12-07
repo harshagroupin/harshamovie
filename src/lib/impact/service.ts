@@ -41,6 +41,12 @@ import {
   type SeatSection,
 } from "./types";
 
+export function getISTDateString(offsetDays = 0): string {
+  const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  istNow.setUTCDate(istNow.getUTCDate() + offsetDays);
+  return istNow.toISOString().split("T")[0];
+}
+
 /**
  * Format ShowDate (YYYY-MM-DD) + ShowTime (HH:MM:SS) into WCF ISO DateTime string
  */
@@ -529,12 +535,9 @@ function buildTheaterLookups(
  * and falls back to single-AccountID GetTheaterShowDetails/GetShowRatesDetails if empty.
  */
 async function fetchImpactShowsAndRates(daysAhead: number, targetTheaterId: string) {
-  const today = new Date();
   const dateTargets: Array<{ dateStr: string; dateIso: string }> = [];
   for (let d = 0; d < daysAhead; d++) {
-    const dt = new Date(today);
-    dt.setDate(today.getDate() + d);
-    const dateStr = dt.toISOString().split("T")[0];
+    const dateStr = getISTDateString(d);
     dateTargets.push({ dateStr, dateIso: `${dateStr}T00:00:00` });
   }
 
@@ -663,11 +666,9 @@ export async function previewImpactCatalog(daysAhead = 7): Promise<{
   }
 
   const supabase = createAdminClient();
-  const [theaters, screens, classes, blankLayouts, existingMoviesRes] = await Promise.all([
-    getTheaterDetails().catch((e) => {
-      console.warn("[Impact] getTheaterDetails fallback:", e?.message);
-      return [];
-    }),
+  // Probe GetTheaterDetails first so unreachable/non-whitelisted endpoints fail fast instead of stalling 25+ calls
+  const theaters = await getTheaterDetails();
+  const [screens, classes, blankLayouts, existingMoviesRes] = await Promise.all([
     getTheaterScreenDetails().catch((e) => {
       console.warn("[Impact] getTheaterScreenDetails fallback:", e?.message);
       return [];
@@ -817,9 +818,9 @@ export async function syncImpactCatalogToSupabase(
 
   const supabase = createAdminClient();
 
-  // 1. Fetch master theatre metadata in parallel
-  const [theaters, screens, classes, screenClasses, blankLayouts] = await Promise.all([
-    getTheaterDetails().catch(() => []),
+  // 1. Fetch master theatre metadata (fail fast if Offline service is unreachable)
+  const theaters = await getTheaterDetails();
+  const [screens, classes, screenClasses, blankLayouts] = await Promise.all([
     getTheaterScreenDetails().catch(() => []),
     getTheaterClassDetails().catch(() => []),
     getTheaterScreenClassDetails().catch(() => []),
@@ -940,7 +941,7 @@ export async function syncImpactCatalogToSupabase(
             banner_url: "",
             trailer_url: "",
             genre: [],
-            duration: 135,
+            duration: impMovie.MovieLength && impMovie.MovieLength > 0 ? impMovie.MovieLength : 135,
             language: impMovie.Language || "Hindi",
             rating: impMovie.Certificate || "UA",
             release_date: parseImpactDate(impMovie.ReleaseDate),

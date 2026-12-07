@@ -42,10 +42,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Per PDF Page 14: Cancel Ticket Transaction is allowed only before 4 hours of show start time
+    // Per PDF Page 14: Cancel Ticket Transaction is allowed only before 4 hours of show start time (IST)
     const showtime = booking.showtime as { show_date?: string; show_time?: string } | null;
     if (showtime?.show_date && showtime?.show_time) {
-      const showStart = new Date(`${showtime.show_date}T${showtime.show_time}`);
+      const timeStr = showtime.show_time.length === 5 ? `${showtime.show_time}:00` : showtime.show_time;
+      const showStart = new Date(`${showtime.show_date}T${timeStr}+05:30`);
       const hoursLeft = (showStart.getTime() - Date.now()) / (1000 * 60 * 60);
       if (hoursLeft < 4) {
         return NextResponse.json(

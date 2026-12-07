@@ -33,6 +33,7 @@ const DEFAULT_ONLINE_URL =
   "http://cloudtestticketduniyawebservice.impactexchange.com/Service.svc";
 
 const SOAP_TIMEOUT_MS = 25_000;
+const PROXY_SOAP_TIMEOUT_MS = 28_000;
 
 const xmlParser = new XMLParser({
   ignoreAttributes: true,
@@ -176,9 +177,10 @@ async function callSoapOperation(params: {
   const body = buildSoapEnvelope(operation, url, soapAction, payload);
   const cfg = getImpactConfig();
   const proxyEndpoint = resolveProxyEndpoint(cfg.proxyUrl);
+  const timeoutMs = proxyEndpoint ? PROXY_SOAP_TIMEOUT_MS : SOAP_TIMEOUT_MS;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), SOAP_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = proxyEndpoint
@@ -239,7 +241,7 @@ async function callSoapOperation(params: {
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(
-        `Impact ${operation} timed out after ${SOAP_TIMEOUT_MS / 1000}s (${url}) — cinema POS may be offline or unreachable.`
+        `Impact ${operation} timed out after ${timeoutMs / 1000}s (${url}) — cinema POS may be offline or unreachable.`
       );
     }
     if (err instanceof Error) {
@@ -349,17 +351,21 @@ export async function getValidImpactToken(forceRefresh = false): Promise<string>
 }
 
 /**
- * Helper to execute an online call with automatic re-auth on StatusID === 17 (Token Mismatch)
+ * Helper to execute an online call with automatic re-auth on Token Mismatch / Session Expired / Auth Fail
  */
 async function withAutoTokenRetry<T>(
-  fn: (token: string) => Promise<{ statusId?: number; result: T }>
+  fn: (token: string, isRetry: boolean) => Promise<{ statusId?: number; result: T }>
 ): Promise<T> {
   const token = await getValidImpactToken(false);
-  const first = await fn(token);
-  if (first.statusId === IMPACT_STATUS_CODES.TOKEN_MISMATCH) {
+  const first = await fn(token, false);
+  if (
+    first.statusId === IMPACT_STATUS_CODES.TOKEN_MISMATCH ||
+    first.statusId === IMPACT_STATUS_CODES.SESSION_EXPIRED ||
+    first.statusId === IMPACT_STATUS_CODES.AUTH_FAIL
+  ) {
     clearCachedImpactToken();
     const freshToken = await getValidImpactToken(true);
-    const second = await fn(freshToken);
+    const second = await fn(freshToken, true);
     return second.result;
   }
   return first.result;
@@ -483,6 +489,7 @@ export async function getBlankScreenLayout(
       SeatLayout: toStr(r.SeatLayout),
       TheaterID: toStr(r.TheaterID),
       GroupSeats: r.GroupSeats ? toStr(r.GroupSeats) : undefined,
+      AccessibilitySeats: r.AccessibilitySeats ? toStr(r.AccessibilitySeats) : undefined,
     }));
   } catch (err) {
     if (useV1) {
@@ -519,6 +526,7 @@ export async function getMovieDetails(movieId: number): Promise<ImpactMovie | nu
     Language: toStr(row.Language) || "Hindi",
     Certificate: toStr(row.Certificate) || "UA",
     MovieType: toStr(row.MovieType) || "2D",
+    MovieLength: toInt(row.MovieLength, 0) || undefined,
   };
 }
 
@@ -633,7 +641,8 @@ export async function getTheaterShowWebQuota(
   });
 
   return unwrapWcfList(raw).map((r) => {
-    const classQuotas = unwrapWcfList(r.TheaterClassWebQuota).map((cq) => {
+    // Live WCF WSDL defines child element as <TheaterClass>, while PDF doc called it <TheaterClassWebQuota>
+    const classQuotas = unwrapWcfList(r.TheaterClass ?? r.TheaterClassWebQuota).map((cq) => {
       const rawTags = cq.SeatTag as Record<string, unknown> | string[] | string | undefined;
       let tags: string[] = [];
       if (Array.isArray(rawTags)) {
@@ -678,6 +687,31 @@ export async function getTheaterConcessionDetails(): Promise<ImpactConcessionIte
 
 // ─── Online Data Service Methods ───────────────────────────────
 
+function extractBlockedSeatsStatus(
+  list: Record<string, unknown>[],
+  operation: string,
+  isRetry: boolean
+) {
+  const firstStatus = (list[0]?.getResponseStatus ?? list[0]?.GetResponseStatus) as
+    | Record<string, unknown>
+    | undefined;
+  const statusId = firstStatus ? toInt(firstStatus.StatusID) : undefined;
+  const statusMsg = firstStatus ? toStr(firstStatus.StatusMessage) : "";
+
+  if (
+    statusId === IMPACT_STATUS_CODES.CONNECTION_ERROR ||
+    (isRetry &&
+      (statusId === IMPACT_STATUS_CODES.AUTH_FAIL ||
+        statusId === IMPACT_STATUS_CODES.SESSION_EXPIRED ||
+        statusId === IMPACT_STATUS_CODES.TOKEN_MISMATCH))
+  ) {
+    throw new Error(
+      `Impact ${operation} error (Status ${statusId}): ${statusMsg || "Cinema POS unreachable"}`
+    );
+  }
+  return statusId;
+}
+
 export async function getShowWiseBlockedSeats(params: {
   showkey: number;
   showTimeIso: string;
@@ -685,7 +719,7 @@ export async function getShowWiseBlockedSeats(params: {
 }): Promise<ImpactBlockedSeat[]> {
   const cfg = getImpactConfig();
 
-  return withAutoTokenRetry(async (token) => {
+  return withAutoTokenRetry(async (token, isRetry) => {
     const raw = await callSoapOperation({
       url: cfg.onlineUrl,
       interfaceName: "IOnlineDataService",
@@ -699,10 +733,7 @@ export async function getShowWiseBlockedSeats(params: {
     });
 
     const list = unwrapWcfList(raw);
-    const firstStatus = (list[0]?.getResponseStatus ?? list[0]?.GetResponseStatus) as
-      | Record<string, unknown>
-      | undefined;
-    const statusId = firstStatus ? toInt(firstStatus.StatusID) : undefined;
+    const statusId = extractBlockedSeatsStatus(list, "GetShowWiseBlockedSeats", isRetry);
 
     const seats: ImpactBlockedSeat[] = list
       .filter((r) => toStr(r.Seat_Alpha) && toInt(r.Seat_Number, -1) >= 0)
@@ -735,7 +766,7 @@ export async function getBlockedSeatsForLayout(params: {
 }): Promise<ImpactBlockedSeat[]> {
   const cfg = getImpactConfig();
 
-  return withAutoTokenRetry(async (token) => {
+  return withAutoTokenRetry(async (token, isRetry) => {
     const raw = await callSoapOperation({
       url: cfg.onlineUrl,
       interfaceName: "IOnlineDataService",
@@ -751,10 +782,7 @@ export async function getBlockedSeatsForLayout(params: {
     });
 
     const list = unwrapWcfList(raw);
-    const firstStatus = (list[0]?.getResponseStatus ?? list[0]?.GetResponseStatus) as
-      | Record<string, unknown>
-      | undefined;
-    const statusId = firstStatus ? toInt(firstStatus.StatusID) : undefined;
+    const statusId = extractBlockedSeatsStatus(list, "GetBlockedSeatsForLayout", isRetry);
 
     const seats: ImpactBlockedSeat[] = list
       .filter((r) => toStr(r.Seat_Alpha) && toInt(r.Seat_Number, -1) >= 0)

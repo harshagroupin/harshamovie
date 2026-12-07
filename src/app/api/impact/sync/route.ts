@@ -10,6 +10,7 @@ import {
 } from "@/lib/impact/soap-client";
 import {
   buildImpactShowDateTime,
+  getISTDateString,
   previewImpactCatalog,
   syncImpactCatalogToSupabase,
 } from "@/lib/impact/service";
@@ -22,7 +23,7 @@ export async function GET() {
     await verifyAdmin();
     const cfg = getImpactConfig();
     const supabase = createAdminClient();
-    const today = new Date().toISOString().split("T")[0];
+    const today = getISTDateString(0);
 
     const [moviesRes, showtimesRes] = await Promise.all([
       supabase
@@ -109,7 +110,7 @@ export async function POST(request: NextRequest) {
         };
 
         try {
-          const todayIso = `${new Date().toISOString().split("T")[0]}T00:00:00`;
+          const todayIso = `${getISTDateString(0)}T00:00:00`;
           const targetTheater = cfg.theaterId || cfg.exhibitorAccountId;
           const [theaters, screens, todayShows] = await Promise.all([
             getTheaterDetails(),
@@ -127,13 +128,18 @@ export async function POST(request: NextRequest) {
             const firstShow = todayShows[0];
             const timePart = firstShow.ShowStartTime.match(/\d{2}:\d{2}:\d{2}/)?.[0] || "12:00:00";
             const datePart = firstShow.ShowDate.split("T")[0];
-            const blocked = await getShowWiseBlockedSeats({
-              showkey: firstShow.Showkey,
-              showTimeIso: buildImpactShowDateTime(datePart, timePart),
-              theaterId: firstShow.TheaterID || targetTheater,
-            }).catch(() => []);
-            results.sampleBlockedSeatsCount = blocked.length;
-            results.sampleBlockedSeats = blocked.slice(0, 5);
+            try {
+              const blocked = await getShowWiseBlockedSeats({
+                showkey: firstShow.Showkey,
+                showTimeIso: buildImpactShowDateTime(datePart, timePart),
+                theaterId: firstShow.TheaterID || targetTheater,
+              });
+              results.sampleBlockedSeatsCount = blocked.length;
+              results.sampleBlockedSeats = blocked.slice(0, 5);
+            } catch (bsErr) {
+              results.blockedSeatsWarning =
+                bsErr instanceof Error ? bsErr.message : "Blocked seats fetch failed";
+            }
           }
         } catch (diagErr) {
           results.diagnosticsWarning =

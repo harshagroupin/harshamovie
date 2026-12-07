@@ -46,6 +46,7 @@ export interface ImpactBlankScreenLayout {
   SeatLayout: string;
   TheaterID: string;
   GroupSeats?: string; // Present in GetBlankScreenLayout_v1
+  AccessibilitySeats?: string; // Present in BlankSeatsLayout_v2
 }
 
 export interface ImpactMovie {
@@ -57,6 +58,7 @@ export interface ImpactMovie {
   Language: string;
   Certificate: string;
   MovieType: string; // "2D" | "3D"
+  MovieLength?: number; // Duration in minutes from GetMovieDetails
 }
 
 export interface ImpactTheaterShow {
